@@ -14,12 +14,199 @@ model SystemMeta {
   updatedAt DateTime @updatedAt
 }
 
-model CompanyProfile {
-  id             String   @id @default("zinc-loja-unica")
-  legalName      String?
-  tradeName      String   @default("ZiNC Decorações & Festas")
-  cnpj           String?
-  setupCompleted Boolean  @default(false)
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+model Company {
+  id                        String   @id @default("zinc-loja-unica")
+  legalName                 String?
+  tradeName                 String   @default("ZiNC Decorações & Festas")
+  cnpj                      String?
+  stateRegistration         String?
+  municipalRegistration     String?
+  taxRegime                 String?
+  cnae                      String?
+  zipCode                   String?
+  street                    String?
+  number                    String?
+  complement                String?
+  neighborhood              String?
+  city                      String?
+  state                     String?
+  phone                     String?
+  whatsapp                  String?
+  email                     String?
+  website                   String?
+  instagram                 String?
+  logoDataUrl               String?
+  legalRepName              String?
+  legalRepCpf               String?
+  legalRepRole              String?
+  openingHours              String?
+  pixKeyType                String?
+  pixKey                    String?
+  pixReceiverName           String?
+  pixCity                   String?
+  bankDetails               String?
+  receiptFooterText         String?
+  rentalContractDefaultText String?
+  orderContractDefaultText  String?
+  setupCompleted            Boolean  @default(false)
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
+}
+
+model Employee {
+  id        String   @id @default(uuid())
+  name      String
+  cpf       String?
+  phone     String?
+  email     String?
+  jobTitle  String?
+  notes     String?
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  userAccount User?
+}
+
+model Role {
+  id                 String   @id @default(uuid())
+  code               String   @unique
+  name               String
+  description        String?
+  isSystem           Boolean  @default(false)
+  isAdminAreaAllowed Boolean  @default(false)
+  active             Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  permissions RolePermission[]
+  users       User[]
+}
+
+model Permission {
+  key         String @id
+  module      String
+  action      String
+  label       String
+  description String?
+
+  rolePermissions RolePermission[]
+  userOverrides   UserPermissionOverride[]
+}
+
+model RolePermission {
+  roleId        String
+  permissionKey String
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionKey], references: [key], onDelete: Cascade)
+
+  @@id([roleId, permissionKey])
+}
+
+model User {
+  id                 String    @id @default(uuid())
+  employeeId         String?   @unique
+  roleId             String
+  name               String
+  email              String    @unique
+  cpf                String?
+  phone              String?
+  avatarDataUrl      String?
+  passwordHash       String
+  pinHash            String?
+  isOwner            Boolean   @default(false)
+  mustChangePassword Boolean   @default(false)
+  failedLoginCount   Int       @default(0)
+  lockedUntil        DateTime?
+  active             Boolean   @default(true)
+  lastLoginAt        DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  employee            Employee?                @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  role                Role                     @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  permissionOverrides UserPermissionOverride[]
+  sessions            Session[]
+  passwordResetTokens PasswordResetToken[]     @relation("ResetTargetUser")
+  issuedResetTokens   PasswordResetToken[]     @relation("ResetIssuerUser")
+}
+
+model UserPermissionOverride {
+  userId        String
+  permissionKey String
+  granted       Boolean
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionKey], references: [key], onDelete: Cascade)
+
+  @@id([userId, permissionKey])
+}
+
+model Session {
+  id         String    @id @default(uuid())
+  userId     String
+  tokenHash  String    @unique
+  ipAddress  String?
+  userAgent  String?
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+  lastSeenAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model PasswordResetToken {
+  id              String    @id @default(uuid())
+  userId          String
+  createdByUserId String?
+  tokenHash       String    @unique
+  expiresAt       DateTime
+  usedAt          DateTime?
+  createdAt       DateTime  @default(now())
+
+  user      User  @relation("ResetTargetUser", fields: [userId], references: [id], onDelete: Cascade)
+  createdBy User? @relation("ResetIssuerUser", fields: [createdByUserId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+}
+
+model AuditLog {
+  id          String   @id @default(uuid())
+  actorUserId String?
+  actorName   String?
+  actorRole   String?
+  action      String
+  entityType  String
+  entityId    String?
+  summary     String
+  beforeJson  String?
+  afterJson   String?
+  ipAddress   String?
+  requestId   String?
+  createdAt   DateTime @default(now())
+
+  @@index([action])
+  @@index([entityType])
+  @@index([createdAt])
+}
+
+model Setting {
+  key             String   @id
+  value           String
+  category        String   @default("general")
+  isSensitive     Boolean  @default(false)
+  updatedByUserId String?
+  updatedAt       DateTime @updatedAt
+}
+
+model DocumentSequence {
+  id         String   @id
+  prefix     String
+  nextNumber Int      @default(1)
+  padding    Int      @default(6)
+  updatedAt  DateTime @updatedAt
 }

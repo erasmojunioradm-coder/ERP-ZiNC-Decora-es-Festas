@@ -11,29 +11,87 @@
 :root {
   --zinc-brand: #7c3aed;
   --zinc-brand-hover: #6d28d9;
+  --zinc-brand-soft: #ede9fe;
   --zinc-accent: #ec4899;
-  --zinc-surface: #ffffff;
+  --zinc-accent-soft: #fce7f3;
   --zinc-canvas: #f8fafc;
+  --zinc-surface: #ffffff;
+  --zinc-surface-muted: #f1f5f9;
+  --zinc-border: #e2e8f0;
+  --zinc-text: #0f172a;
+  --zinc-text-muted: #475569;
+  --zinc-radius-card: 16px;
+  --zinc-radius-control: 12px;
+  --zinc-shadow-soft: 0 4px 16px -4px rgba(15, 23, 42, 0.06);
+  --zinc-motion-duration: 180ms;
 }
 
 .dark {
   --zinc-brand: #8b5cf6;
   --zinc-brand-hover: #7c3aed;
+  --zinc-brand-soft: rgba(139, 92, 246, 0.16);
   --zinc-accent: #f472b6;
-  --zinc-surface: #0f172a;
+  --zinc-accent-soft: rgba(244, 114, 182, 0.14);
   --zinc-canvas: #090d16;
+  --zinc-surface: #0f172a;
+  --zinc-surface-muted: #1e293b;
+  --zinc-border: #1e293b;
+  --zinc-text: #f8fafc;
+  --zinc-text-muted: #94a3b8;
+  --zinc-shadow-soft: 0 6px 20px -6px rgba(0, 0, 0, 0.45);
+}
+
+.high-contrast {
+  --zinc-border: #64748b;
+  --zinc-text-muted: #1e293b;
+}
+
+.dark.high-contrast {
+  --zinc-border: #94a3b8;
+  --zinc-text: #ffffff;
+  --zinc-text-muted: #e2e8f0;
+}
+
+.reduce-motion *,
+.reduce-motion *::before,
+.reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 @layer base {
-  html {
+  html,
+  body {
     font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
+    background-color: var(--zinc-canvas);
+    color: var(--zinc-text);
+    overflow-x: hidden;
   }
 
   code,
   pre,
+  kbd,
   .font-mono {
     font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+
+  *:focus-visible {
+    outline: 2px solid var(--zinc-brand);
+    outline-offset: 2px;
   }
 }
 

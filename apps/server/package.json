@@ -15,9 +15,11 @@
     "lint": "eslint src"
   },
   "dependencies": {
+    "@fastify/cookie": "^11.1.5",
     "@fastify/cors": "^11.4.3",
     "@prisma/client": "^6.19.3",
     "@zinc/shared": "workspace:*",
+    "argon2": "^0.45.2",
     "fastify": "^5.12.8",
     "zod": "^4.6.7"
   },

@@ -6,3 +6,5 @@
 - [Pendências de Teste Real](PENDENCIAS.md)
 - [Registro de Isolamento](docs/registro/isolamento.md)
 - [ETAPA 1 — Fundação do Projeto e Instaladores](docs/registro/01-fundacao.md)
+- [ETAPA 2 — Design System e Experiência Bonita](docs/registro/02-design-system.md)
+- [ETAPA 3 — Empresa, Login, Recuperação de Senha, Perfis e Auditoria](docs/registro/03-empresa-auth-perfis.md)

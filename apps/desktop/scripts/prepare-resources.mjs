@@ -49,7 +49,10 @@ const serverPkgRoots = [
   path.join(repoRoot, 'node_modules'),
 ];
 
+const copiedPkgs = new Set();
+
 function copyDepTree(pkgName) {
+  if (copiedPkgs.has(pkgName)) return;
   for (const base of serverPkgRoots) {
     try {
       const resolved = require.resolve(`${pkgName}/package.json`, {paths: [base]});
@@ -57,6 +60,13 @@ function copyDepTree(pkgName) {
       const destDir = path.join(serverNm, pkgName);
       fs.mkdirSync(path.dirname(destDir), {recursive: true});
       fs.cpSync(pkgDir, destDir, {recursive: true, dereference: true});
+      copiedPkgs.add(pkgName);
+
+      const pkgJson = JSON.parse(fs.readFileSync(resolved, 'utf8'));
+      const deps = Object.keys(pkgJson.dependencies ?? {});
+      for (const dep of deps) {
+        copyDepTree(dep);
+      }
       return;
     } catch {
       // Tentar próximo diretório
@@ -64,7 +74,14 @@ function copyDepTree(pkgName) {
   }
 }
 
-for (const pkg of ['fastify', '@fastify/cors', '@prisma/client', 'zod']) {
+for (const pkg of [
+  'fastify',
+  '@fastify/cors',
+  '@fastify/cookie',
+  'argon2',
+  '@prisma/client',
+  'zod',
+]) {
   copyDepTree(pkg);
 }
 

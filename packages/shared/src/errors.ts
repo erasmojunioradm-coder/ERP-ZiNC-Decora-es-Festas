@@ -4,6 +4,7 @@ export enum ErrorCode {
   FORBIDDEN = 'FORBIDDEN',
   NOT_FOUND = 'NOT_FOUND',
   CONFLICT = 'CONFLICT',
+  ACCOUNT_LOCKED = 'ACCOUNT_LOCKED',
   INVALID_DOCUMENT = 'INVALID_DOCUMENT',
   BUSINESS_RULE_ERROR = 'BUSINESS_RULE_ERROR',
   DATABASE_ERROR = 'DATABASE_ERROR',
@@ -58,6 +59,8 @@ export class AppError extends Error {
         return 409;
       case ErrorCode.BUSINESS_RULE_ERROR:
         return 422;
+      case ErrorCode.ACCOUNT_LOCKED:
+        return 423;
       case ErrorCode.SERVICE_UNAVAILABLE:
         return 503;
       case ErrorCode.DATABASE_ERROR:

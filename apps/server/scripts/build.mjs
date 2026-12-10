@@ -21,7 +21,7 @@ await build({
   alias: {
     '@zinc/shared': path.join(repoRoot, 'packages/shared/src/index.ts'),
   },
-  external: ['fastify', '@fastify/cors', '@prisma/client', 'zod'],
+  external: ['fastify', '@fastify/cors', '@fastify/cookie', 'argon2', '@prisma/client', 'zod'],
 });
 
 console.log('[zinc-server] Build concluído em apps/server/dist/index.js');

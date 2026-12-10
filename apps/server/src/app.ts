@@ -1,3 +1,4 @@
+import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import Fastify, {type FastifyInstance} from 'fastify';
 import {randomUUID} from 'node:crypto';
@@ -12,6 +13,10 @@ import {
 } from '@zinc/shared';
 import {CURRENT_SCHEMA_VERSION, initializeDatabase, type DatabaseContext} from './db.js';
 import {resolveServerPort} from './paths.js';
+import {registerAuthRoutes} from './routes/auth.js';
+import {registerCompanyRoutes} from './routes/company.js';
+import {registerEmployeeAndUserRoutes} from './routes/employees-users.js';
+import {registerRolesAuditAndSettingsRoutes} from './routes/roles-audit.js';
 
 export interface ServerOptions {
   dataDir?: string;
@@ -39,6 +44,31 @@ const MIME_TYPES: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
 };
 
+function isAllowedCorsOrigin(origin: string | undefined): boolean {
+  if (!origin) return true; // Mesmo host, curl, inject ou Electron file://
+  if (origin === 'null' || origin.startsWith('file://')) return true;
+  try {
+    const parsed = new URL(origin);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host.endsWith('.local') ||
+      host.endsWith('.run.app') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('10.')
+    ) {
+      return true;
+    }
+    if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(host)) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export async function createZincServer(options: ServerOptions = {}): Promise<ZincServerInstance> {
   const port = options.port ?? resolveServerPort();
   const db = await initializeDatabase(options.dataDir);
@@ -46,12 +76,23 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
 
   const app = Fastify({
     logger: options.logger ?? false,
+    bodyLimit: 4 * 1024 * 1024, // Suportar logotipo com recorte
+    trustProxy: true,
     genReqId: () => randomUUID(),
   });
 
+  await app.register(cookie);
+
   await app.register(cors, {
-    origin: true,
+    origin: (origin, callback) => {
+      if (isAllowedCorsOrigin(origin)) {
+        callback(null, true);
+      } else {
+        callback(new Error('Origem não autorizada pelo servidor da ZiNC.'), false);
+      }
+    },
     credentials: true,
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
   });
 
   app.setErrorHandler((error, request, reply) => {
@@ -88,7 +129,7 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
       const schemaMeta = await db.prisma.systemMeta.findUnique({
         where: {key: 'schemaVersion'},
       });
-      const company = await db.prisma.companyProfile.findUnique({
+      const company = await db.prisma.company.findUnique({
         where: {id: 'zinc-loja-unica'},
       });
 
@@ -127,7 +168,7 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
     const schemaMeta = await db.prisma.systemMeta.findUnique({
       where: {key: 'schemaVersion'},
     });
-    const company = await db.prisma.companyProfile.findUnique({
+    const company = await db.prisma.company.findUnique({
       where: {id: 'zinc-loja-unica'},
     });
 
@@ -146,6 +187,12 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
       timestamp: toUTCISO(new Date()),
     });
   });
+
+  // Rotas de autenticação, primeiro acesso, empresa, funcionários, usuários, perfis e auditoria
+  registerAuthRoutes(app, db.prisma);
+  registerCompanyRoutes(app, db.prisma);
+  registerEmployeeAndUserRoutes(app, db.prisma);
+  registerRolesAuditAndSettingsRoutes(app, db.prisma);
 
   if (staticDir && fs.existsSync(staticDir)) {
     const resolvedStaticDir = path.resolve(staticDir);
@@ -167,7 +214,7 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
       );
 
       const safeFile =
-        candidate.startsWith(resolvedStaticDir) &&
+        candidate.startsWith(resolvedStaticDir + path.sep) &&
         fs.existsSync(candidate) &&
         fs.statSync(candidate).isFile()
           ? candidate

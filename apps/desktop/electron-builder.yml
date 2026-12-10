@@ -9,6 +9,7 @@ asarUnpack:
   - "**/.prisma/**"
   - "**/@prisma/**"
   - "**/prisma/**"
+  - "**/argon2/**"
 files:
   - dist/**/*
   - package.json
