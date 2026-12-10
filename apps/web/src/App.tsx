@@ -1,13 +1,20 @@
 import {QueryClient, QueryClientProvider, useQuery} from '@tanstack/react-query';
-import {HashRouter, Navigate, Route, Routes} from 'react-router-dom';
+import {useEffect} from 'react';
+import {HashRouter, Navigate, Route, Routes, useLocation} from 'react-router-dom';
 import {SYSTEM_CONSTANTS, type HealthResponse} from '@zinc/shared';
 import './desktop-bridge.d.ts';
+import {ErrorBoundary} from './components/diagnostics/ErrorBoundary.js';
 import {AppShell} from './components/layout/AppShell.js';
 import {ToastProvider} from './components/ui/index.js';
 import {MENU_GROUPS, MENU_REGISTRY} from './config/menu-registry.js';
 import {AuthProvider, useAuth} from './context/AuthContext.js';
 import {PreferencesProvider} from './context/PreferencesContext.js';
 import {ThemeProvider} from './context/ThemeContext.js';
+import {
+  installGlobalErrorListeners,
+  recordNavigation,
+  setDiagnosticRuntimeMeta,
+} from './diagnostics/diagnostics-store.js';
 import {FirstSetupWizardPage} from './pages/FirstSetupWizardPage.js';
 import {LoginPage, MandatoryPasswordChangePage} from './pages/LoginPage.js';
 import {MyProfilePage} from './pages/MyProfilePage.js';
@@ -44,6 +51,7 @@ async function fetchSystemStatus(): Promise<SystemStatusPayload> {
 
 function AppRoutes() {
   const {isLoading, needsSetup, user} = useAuth();
+  const location = useLocation();
 
   const healthQuery = useQuery({
     queryKey: ['server-health'],
@@ -59,6 +67,27 @@ function AppRoutes() {
   const health = healthQuery.data?.health;
   const latencyMs = healthQuery.data?.latencyMs;
   const serverOnline = Boolean(health?.ok && health?.dbStatus === 'ok');
+
+  useEffect(() => {
+    installGlobalErrorListeners();
+  }, []);
+
+  useEffect(() => {
+    if (health) {
+      setDiagnosticRuntimeMeta({
+        companyName: health.companyName,
+        schemaVersion: health.schemaVersion,
+      });
+    }
+  }, [health]);
+
+  useEffect(() => {
+    const matched = MENU_REGISTRY.find((m) => m.route === location.pathname);
+    const label =
+      matched?.label ??
+      (location.pathname === '/perfil' ? 'Meu Perfil' : location.pathname || 'Início');
+    recordNavigation(location.pathname, label);
+  }, [location.pathname]);
 
   const refreshAll = () => {
     void healthQuery.refetch();
@@ -98,9 +127,20 @@ function AppRoutes() {
   const entryRoutes = new Set(MENU_REGISTRY.map((entry) => entry.route));
 
   return (
-    <AppShell serverOnline={serverOnline}>
+    <AppShell
+      serverOnline={serverOnline}
+      isHealthError={healthQuery.isError}
+      onRetryConnection={refreshAll}
+    >
       <Routes>
-        <Route path="/perfil" element={<MyProfilePage />} />
+        <Route
+          path="/perfil"
+          element={
+            <ErrorBoundary scope="route" resetKey="/perfil">
+              <MyProfilePage />
+            </ErrorBoundary>
+          }
+        />
 
         {/* Rotas específicas de cada aba interna dentro das 8 seções */}
         {MENU_REGISTRY.map((entry) => (
@@ -155,7 +195,9 @@ export default function App() {
           <ToastProvider>
             <AuthProvider>
               <HashRouter>
-                <AppRoutes />
+                <ErrorBoundary scope="app">
+                  <AppRoutes />
+                </ErrorBoundary>
               </HashRouter>
             </AuthProvider>
           </ToastProvider>

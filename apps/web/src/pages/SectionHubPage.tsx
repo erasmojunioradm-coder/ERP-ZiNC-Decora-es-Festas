@@ -1,6 +1,7 @@
 import {useMemo} from 'react';
 import {Navigate, useNavigate} from 'react-router-dom';
 import type {HealthResponse} from '@zinc/shared';
+import {ErrorBoundary} from '../components/diagnostics/ErrorBoundary.js';
 import {
   filterMenuForPermissions,
   getGroupById,
@@ -8,6 +9,7 @@ import {
   type MenuGroupId,
 } from '../config/menu-registry.js';
 import {useAuth} from '../context/AuthContext.js';
+import {recordUserAction} from '../diagnostics/diagnostics-store.js';
 import {CompanyProfilePage} from './CompanyProfilePage.js';
 import {DesignSystemPage} from './DesignSystemPage.js';
 import {HomePage} from './HomePage.js';
@@ -141,7 +143,10 @@ export function SectionHubPage({
                 type="button"
                 role="tab"
                 aria-selected={isSelected}
-                onClick={() => navigate(tab.route)}
+                onClick={() => {
+                  recordUserAction(`Abriu aba ${tab.label}`);
+                  navigate(tab.route);
+                }}
                 className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   isSelected
                     ? 'bg-white text-violet-700 shadow-sm dark:bg-slate-900 dark:text-violet-300'
@@ -156,9 +161,11 @@ export function SectionHubPage({
         </div>
       </div>
 
-      {/* Conteúdo da aba ativa */}
+      {/* Conteúdo da aba ativa isolado com ErrorBoundary por rota */}
       <div role="tabpanel" aria-label={activeTab.label} className="w-full min-w-0">
-        {renderTabContent(activeTab)}
+        <ErrorBoundary scope="route" resetKey={activeTab.route} onGoHome={() => navigate('/')}>
+          {renderTabContent(activeTab)}
+        </ErrorBoundary>
       </div>
     </div>
   );

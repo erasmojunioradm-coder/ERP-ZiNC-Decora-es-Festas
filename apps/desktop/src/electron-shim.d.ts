@@ -26,6 +26,7 @@ declare module 'electron' {
     webContents: {
       send(channel: string, ...args: unknown[]): void;
       openDevTools(): void;
+      on(event: string, listener: (...args: unknown[]) => void): void;
     };
   }
 

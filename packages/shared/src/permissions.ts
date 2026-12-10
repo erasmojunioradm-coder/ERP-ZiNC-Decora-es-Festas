@@ -330,7 +330,15 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     module: 'Administração',
     action: 'Editar',
     label: 'Sistema, rede e diagnóstico',
-    description: 'Configurar parâmetros do servidor e diagnóstico de erros.',
+    description: 'Configurar parâmetros do servidor e conexões da rede.',
+    isAdminOnly: true,
+  },
+  {
+    key: 'diagnostics:view',
+    module: 'Administração',
+    action: 'Ver',
+    label: 'Ver pilhas técnicas e logs de diagnóstico',
+    description: 'Consultar detalhes técnicos completos, stack trace e exportar logs de erros.',
     isAdminOnly: true,
   },
   {
@@ -355,7 +363,7 @@ export const INITIAL_ROLE_PRESETS: RolePresetDefinition[] = [
   {
     code: 'ADMINISTRADOR',
     name: 'Administrador',
-    description: 'Gestão administrativa, equipe, perfis, configurações e auditoria.',
+    description: 'Gestão administrativa, equipe, perfis, diagnóstico e auditoria.',
     isSystem: true,
     isAdminAreaAllowed: true,
     permissions: PERMISSION_CATALOG.filter((p) => p.key !== 'admin:company_sensitive').map(

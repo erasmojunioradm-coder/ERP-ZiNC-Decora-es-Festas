@@ -9,4 +9,7 @@ contextBridge.exposeInMainWorld('zincDesktop', {
     ipcRenderer.invoke('zinc:test-client-connection', address),
   setClientMode: (address: string) => ipcRenderer.invoke('zinc:set-client-mode', address),
   resetMode: () => ipcRenderer.invoke('zinc:reset-mode'),
+  getDiagnosticContext: () => ipcRenderer.invoke('zinc:get-diagnostic-context'),
+  reportError: (payload: {message: string; stack?: string; route?: string}) =>
+    ipcRenderer.invoke('zinc:report-error', payload),
 });

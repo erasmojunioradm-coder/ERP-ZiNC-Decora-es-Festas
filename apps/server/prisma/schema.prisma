@@ -210,3 +210,31 @@ model DocumentSequence {
   padding    Int      @default(6)
   updatedAt  DateTime @updatedAt
 }
+
+model DiagnosticError {
+  id               String    @id @default(uuid())
+  requestId        String
+  source           String    @default("server")
+  severity         String    @default("error")
+  code             String    @default("INTERNAL_ERROR")
+  httpStatus       Int?
+  method           String?
+  path             String?
+  route            String?
+  screen           String?
+  userAction       String?
+  message          String
+  stack            String?
+  contextJson      String?
+  actorUserId      String?
+  actorName        String?
+  resolved         Boolean   @default(false)
+  resolvedAt       DateTime?
+  resolvedByUserId String?
+  resolvedByName   String?
+  createdAt        DateTime  @default(now())
+
+  @@index([requestId])
+  @@index([resolved, createdAt])
+  @@index([source, createdAt])
+}

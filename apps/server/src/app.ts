@@ -12,9 +12,14 @@ import {
   type HealthResponse,
 } from '@zinc/shared';
 import {CURRENT_SCHEMA_VERSION, initializeDatabase, type DatabaseContext} from './db.js';
+import {appendServerLog} from './diagnostics/logger.js';
 import {resolveServerPort} from './paths.js';
 import {registerAuthRoutes} from './routes/auth.js';
 import {registerCompanyRoutes} from './routes/company.js';
+import {
+  recordServerDiagnosticError,
+  registerDiagnosticRoutes,
+} from './routes/diagnostics.js';
 import {registerEmployeeAndUserRoutes} from './routes/employees-users.js';
 import {registerRolesAuditAndSettingsRoutes} from './routes/roles-audit.js';
 
@@ -78,7 +83,13 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
     logger: options.logger ?? false,
     bodyLimit: 4 * 1024 * 1024, // Suportar logotipo com recorte
     trustProxy: true,
-    genReqId: () => randomUUID(),
+    genReqId: (req) => {
+      const clientReqId = req.headers['x-request-id'];
+      if (typeof clientReqId === 'string' && /^[a-zA-Z0-9_-]{8,64}$/.test(clientReqId.trim())) {
+        return clientReqId.trim();
+      }
+      return randomUUID();
+    },
   });
 
   await app.register(cookie);
@@ -92,13 +103,48 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
       }
     },
     credentials: true,
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Request-Id'],
+    exposedHeaders: ['X-Request-Id'],
+  });
+
+  app.addHook('onSend', async (request, reply, payload) => {
+    reply.header('X-Request-Id', request.id);
+    return payload;
+  });
+
+  app.addHook('onResponse', async (request, reply) => {
+    if (!request.url.startsWith('/api/')) return;
+    appendServerLog(db.paths.logsDir, {
+      level: reply.statusCode >= 500 ? 'error' : reply.statusCode >= 400 ? 'warn' : 'info',
+      event: 'http_request',
+      requestId: request.id,
+      method: request.method,
+      path: request.url,
+      statusCode: reply.statusCode,
+      durationMs: Math.round(reply.elapsedTime),
+      message: `${request.method} ${request.url.split('?')[0]} -> ${reply.statusCode}`,
+      actorName: request.authUser?.name,
+    });
   });
 
   app.setErrorHandler((error, request, reply) => {
     const requestId = request.id;
 
     if (error instanceof AppError) {
+      void recordServerDiagnosticError({
+        prisma: db.prisma,
+        logsDir: db.paths.logsDir,
+        requestId,
+        code: error.code,
+        httpStatus: error.statusCode,
+        method: request.method,
+        path: request.url,
+        message: error.message,
+        stack: error.stack,
+        body: request.body,
+        actorUserId: request.authUser?.userId,
+        actorName: request.authUser?.name,
+      });
       return reply.status(error.statusCode).send(error.toJSON(requestId));
     }
 
@@ -107,15 +153,33 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
         ? (error as {statusCode: number}).statusCode
         : 500;
 
+    const rawTechnicalMessage =
+      error instanceof Error ? error.message : 'Erro desconhecido na requisição.';
+
     const message =
       statusCode >= 500
         ? 'Ocorreu um erro interno no servidor da ZiNC Decorações & Festas.'
-        : error instanceof Error
-          ? error.message
-          : 'Erro na requisição.';
+        : rawTechnicalMessage;
+
+    const code = statusCode >= 500 ? ErrorCode.INTERNAL_ERROR : ErrorCode.VALIDATION_ERROR;
+
+    void recordServerDiagnosticError({
+      prisma: db.prisma,
+      logsDir: db.paths.logsDir,
+      requestId,
+      code,
+      httpStatus: statusCode,
+      method: request.method,
+      path: request.url,
+      message: rawTechnicalMessage,
+      stack: error instanceof Error ? error.stack : undefined,
+      body: request.body,
+      actorUserId: request.authUser?.userId,
+      actorName: request.authUser?.name,
+    });
 
     const appErr = new AppError({
-      code: statusCode >= 500 ? ErrorCode.INTERNAL_ERROR : ErrorCode.VALIDATION_ERROR,
+      code,
       message,
       statusCode,
       requestId,
@@ -188,11 +252,12 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
     });
   });
 
-  // Rotas de autenticação, primeiro acesso, empresa, funcionários, usuários, perfis e auditoria
+  // Rotas de autenticação, primeiro acesso, empresa, funcionários, usuários, perfis, auditoria e diagnóstico
   registerAuthRoutes(app, db.prisma);
   registerCompanyRoutes(app, db.prisma);
   registerEmployeeAndUserRoutes(app, db.prisma);
   registerRolesAuditAndSettingsRoutes(app, db.prisma);
+  registerDiagnosticRoutes(app, db.prisma, db.paths, db.journalMode, port);
 
   if (staticDir && fs.existsSync(staticDir)) {
     const resolvedStaticDir = path.resolve(staticDir);

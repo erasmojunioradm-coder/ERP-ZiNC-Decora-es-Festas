@@ -3,3 +3,4 @@ export * from './document.js';
 export * from './date.js';
 export * from './errors.js';
 export * from './permissions.js';
+export * from './diagnostics.js';

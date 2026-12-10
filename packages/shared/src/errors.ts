@@ -5,12 +5,108 @@ export enum ErrorCode {
   NOT_FOUND = 'NOT_FOUND',
   CONFLICT = 'CONFLICT',
   ACCOUNT_LOCKED = 'ACCOUNT_LOCKED',
+  RATE_LIMITED = 'RATE_LIMITED',
   INVALID_DOCUMENT = 'INVALID_DOCUMENT',
   BUSINESS_RULE_ERROR = 'BUSINESS_RULE_ERROR',
   DATABASE_ERROR = 'DATABASE_ERROR',
   SERVICE_UNAVAILABLE = 'SERVICE_UNAVAILABLE',
   INTERNAL_ERROR = 'INTERNAL_ERROR',
 }
+
+export interface ErrorCatalogEntry {
+  code: ErrorCode;
+  httpStatus: number;
+  title: string;
+  userMessage: string;
+  category: 'validation' | 'auth' | 'business' | 'system';
+}
+
+export const ERROR_CATALOG: Record<ErrorCode, ErrorCatalogEntry> = {
+  [ErrorCode.VALIDATION_ERROR]: {
+    code: ErrorCode.VALIDATION_ERROR,
+    httpStatus: 400,
+    title: 'Dados inválidos',
+    userMessage: 'Algum campo informado precisa ser conferido antes de continuar.',
+    category: 'validation',
+  },
+  [ErrorCode.INVALID_DOCUMENT]: {
+    code: ErrorCode.INVALID_DOCUMENT,
+    httpStatus: 400,
+    title: 'CPF ou CNPJ inválido',
+    userMessage: 'O CPF ou CNPJ digitado não é válido. Confira os números informados.',
+    category: 'validation',
+  },
+  [ErrorCode.UNAUTHORIZED]: {
+    code: ErrorCode.UNAUTHORIZED,
+    httpStatus: 401,
+    title: 'Sessão não autenticada',
+    userMessage: 'Sua sessão expirou ou você ainda não entrou no sistema.',
+    category: 'auth',
+  },
+  [ErrorCode.FORBIDDEN]: {
+    code: ErrorCode.FORBIDDEN,
+    httpStatus: 403,
+    title: 'Acesso não permitido',
+    userMessage: 'Seu perfil de acesso não possui permissão para executar esta ação.',
+    category: 'auth',
+  },
+  [ErrorCode.NOT_FOUND]: {
+    code: ErrorCode.NOT_FOUND,
+    httpStatus: 404,
+    title: 'Registro não encontrado',
+    userMessage: 'O item ou recurso solicitado não foi encontrado neste servidor.',
+    category: 'business',
+  },
+  [ErrorCode.CONFLICT]: {
+    code: ErrorCode.CONFLICT,
+    httpStatus: 409,
+    title: 'Conflito de cadastro',
+    userMessage: 'Já existe um registro igual cadastrado no sistema.',
+    category: 'business',
+  },
+  [ErrorCode.BUSINESS_RULE_ERROR]: {
+    code: ErrorCode.BUSINESS_RULE_ERROR,
+    httpStatus: 422,
+    title: 'Regra da loja não atendida',
+    userMessage: 'A operação não pôde ser concluída pelas regras da loja.',
+    category: 'business',
+  },
+  [ErrorCode.ACCOUNT_LOCKED]: {
+    code: ErrorCode.ACCOUNT_LOCKED,
+    httpStatus: 423,
+    title: 'Conta bloqueada temporariamente',
+    userMessage: 'Muitas tentativas incorretas. Aguarde alguns minutos ou peça ao Dono.',
+    category: 'auth',
+  },
+  [ErrorCode.RATE_LIMITED]: {
+    code: ErrorCode.RATE_LIMITED,
+    httpStatus: 429,
+    title: 'Muitas requisições seguidas',
+    userMessage: 'Aguarde alguns segundos antes de tentar novamente.',
+    category: 'system',
+  },
+  [ErrorCode.DATABASE_ERROR]: {
+    code: ErrorCode.DATABASE_ERROR,
+    httpStatus: 500,
+    title: 'Falha no banco de dados',
+    userMessage: 'Não foi possível ler ou gravar no banco de dados local da loja.',
+    category: 'system',
+  },
+  [ErrorCode.SERVICE_UNAVAILABLE]: {
+    code: ErrorCode.SERVICE_UNAVAILABLE,
+    httpStatus: 503,
+    title: 'Servidor indisponível',
+    userMessage: 'O servidor da loja está temporariamente indisponível ou desligado.',
+    category: 'system',
+  },
+  [ErrorCode.INTERNAL_ERROR]: {
+    code: ErrorCode.INTERNAL_ERROR,
+    httpStatus: 500,
+    title: 'Erro inesperado no servidor',
+    userMessage: 'Ocorreu uma falha inesperada. Use "Copiar erro para a IA" para diagnosticar.',
+    category: 'system',
+  },
+};
 
 export interface ApiErrorPayload {
   code: ErrorCode;
@@ -45,29 +141,7 @@ export class AppError extends Error {
   }
 
   public static defaultStatusForCode(code: ErrorCode): number {
-    switch (code) {
-      case ErrorCode.VALIDATION_ERROR:
-      case ErrorCode.INVALID_DOCUMENT:
-        return 400;
-      case ErrorCode.UNAUTHORIZED:
-        return 401;
-      case ErrorCode.FORBIDDEN:
-        return 403;
-      case ErrorCode.NOT_FOUND:
-        return 404;
-      case ErrorCode.CONFLICT:
-        return 409;
-      case ErrorCode.BUSINESS_RULE_ERROR:
-        return 422;
-      case ErrorCode.ACCOUNT_LOCKED:
-        return 423;
-      case ErrorCode.SERVICE_UNAVAILABLE:
-        return 503;
-      case ErrorCode.DATABASE_ERROR:
-      case ErrorCode.INTERNAL_ERROR:
-      default:
-        return 500;
-    }
+    return ERROR_CATALOG[code]?.httpStatus ?? 500;
   }
 
   public toJSON(requestId?: string): ApiErrorResponse {

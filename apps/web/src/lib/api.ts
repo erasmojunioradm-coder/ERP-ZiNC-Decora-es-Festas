@@ -1,4 +1,5 @@
 import {ErrorCode} from '@zinc/shared';
+import {recordApiEvent} from '../diagnostics/diagnostics-store.js';
 
 let memorySessionToken: string | null = null;
 
@@ -14,13 +15,30 @@ export class ApiClientError extends Error {
   public readonly code: string;
   public readonly status: number;
   public readonly requestId?: string;
+  public readonly isNetworkError: boolean;
+  public readonly method?: string;
+  public readonly path?: string;
+  public readonly requestBody?: unknown;
 
-  constructor(params: {code: string; message: string; status: number; requestId?: string}) {
+  constructor(params: {
+    code: string;
+    message: string;
+    status: number;
+    requestId?: string;
+    isNetworkError?: boolean;
+    method?: string;
+    path?: string;
+    requestBody?: unknown;
+  }) {
     super(params.message);
     this.name = 'ApiClientError';
     this.code = params.code;
     this.status = params.status;
     this.requestId = params.requestId;
+    this.isNetworkError = Boolean(params.isNetworkError);
+    this.method = params.method;
+    this.path = params.path;
+    this.requestBody = params.requestBody;
   }
 }
 
@@ -28,6 +46,7 @@ export async function apiFetch<T>(
   path: string,
   options: Omit<RequestInit, 'body'> & {body?: unknown} = {},
 ): Promise<T> {
+  const method = (options.method ?? 'GET').toUpperCase();
   const headers = new Headers(options.headers);
   headers.set('X-Requested-With', 'ZiNC-Web');
 
@@ -38,12 +57,48 @@ export async function apiFetch<T>(
     headers.set('Authorization', `Bearer ${memorySessionToken}`);
   }
 
-  const response = await fetch(path, {
-    ...options,
-    headers,
-    credentials: 'include',
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  const startedAt = performance.now();
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...options,
+      method,
+      headers,
+      credentials: 'include',
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+  } catch (err) {
+    const durationMs = Math.round(performance.now() - startedAt);
+    const networkMsg =
+      err instanceof Error
+        ? `Servidor inacessível: ${err.message}`
+        : 'Não foi possível alcançar o servidor da ZiNC Decorações & Festas.';
+
+    recordApiEvent({
+      method,
+      path,
+      status: 0,
+      durationMs,
+      ok: false,
+      errorCode: ErrorCode.SERVICE_UNAVAILABLE,
+      errorMessage: networkMsg,
+      requestBody: options.body,
+      isNetworkError: true,
+    });
+
+    throw new ApiClientError({
+      code: ErrorCode.SERVICE_UNAVAILABLE,
+      message: 'Servidor inacessível no momento. Verifique se o computador Servidor está ligado e na rede.',
+      status: 0,
+      isNetworkError: true,
+      method,
+      path,
+      requestBody: options.body,
+    });
+  }
+
+  const durationMs = Math.round(performance.now() - startedAt);
+  const headerReqId = response.headers.get('X-Request-Id') || undefined;
 
   const text = await response.text();
   let parsed: unknown = null;
@@ -58,14 +113,44 @@ export async function apiFetch<T>(
   if (!response.ok) {
     const errObj = (parsed as {error?: {code?: string; message?: string; requestId?: string}} | null)
       ?.error;
-    throw new ApiClientError({
-      code: errObj?.code ?? ErrorCode.INTERNAL_ERROR,
-      message:
-        errObj?.message ?? `Erro na comunicação com o servidor (HTTP ${response.status}).`,
+    const code = errObj?.code ?? ErrorCode.INTERNAL_ERROR;
+    const message =
+      errObj?.message ?? `Erro na comunicação com o servidor (HTTP ${response.status}).`;
+    const requestId = errObj?.requestId ?? headerReqId;
+
+    recordApiEvent({
+      method,
+      path,
       status: response.status,
-      requestId: errObj?.requestId,
+      durationMs,
+      requestId,
+      ok: false,
+      errorCode: code,
+      errorMessage: message,
+      requestBody: options.body,
+      isNetworkError: false,
+    });
+
+    throw new ApiClientError({
+      code,
+      message,
+      status: response.status,
+      requestId,
+      isNetworkError: false,
+      method,
+      path,
+      requestBody: options.body,
     });
   }
+
+  recordApiEvent({
+    method,
+    path,
+    status: response.status,
+    durationMs,
+    requestId: headerReqId,
+    ok: true,
+  });
 
   return parsed as T;
 }

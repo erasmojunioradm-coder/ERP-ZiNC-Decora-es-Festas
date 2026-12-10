@@ -1,4 +1,5 @@
 import {useEffect, useState, type ReactNode} from 'react';
+import {CommunicationErrorBanner} from '../diagnostics/CommunicationErrorBanner.js';
 import {GlobalSearchModal} from './GlobalSearchModal.js';
 import {Sidebar} from './Sidebar.js';
 import {TopBar} from './TopBar.js';
@@ -6,9 +7,13 @@ import {TopBar} from './TopBar.js';
 export function AppShell({
   children,
   serverOnline,
+  isHealthError = false,
+  onRetryConnection,
 }: {
   children: ReactNode;
   serverOnline: boolean;
+  isHealthError?: boolean;
+  onRetryConnection?: () => void;
 }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -33,6 +38,11 @@ export function AppShell({
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onOpenSearch={() => setSearchOpen(true)}
           serverOnline={serverOnline}
+        />
+        <CommunicationErrorBanner
+          serverOnline={serverOnline}
+          isHealthError={isHealthError}
+          onRetryConnection={onRetryConnection}
         />
         <main className="w-full min-w-0 flex-1 overflow-x-hidden px-5 py-6">
           {children}

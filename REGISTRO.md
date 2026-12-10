@@ -8,3 +8,4 @@
 - [ETAPA 1 — Fundação do Projeto e Instaladores](docs/registro/01-fundacao.md)
 - [ETAPA 2 — Design System e Experiência Bonita](docs/registro/02-design-system.md)
 - [ETAPA 3 — Empresa, Login, Recuperação de Senha, Perfis e Auditoria](docs/registro/03-empresa-auth-perfis.md)
+- [ETAPA 4 — Diagnóstico de Erros com "Copiar para a IA"](docs/registro/04-diagnostico.md)

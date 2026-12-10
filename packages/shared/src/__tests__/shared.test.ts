@@ -2,16 +2,21 @@ import {describe, expect, it} from 'vitest';
 import {
   allocateCents,
   AppError,
+  DIAGNOSTIC_COPY_HEADER,
+  ERROR_CATALOG,
   ErrorCode,
   formatBRL,
   formatCNPJ,
   formatCPF,
   formatDateBR,
   formatDateTimeBR,
+  formatDiagnosticReportMarkdown,
   isValidCNPJ,
   isValidCPF,
   isValidCpfOrCnpj,
   parseBRLToCents,
+  sanitizeDiagnosticText,
+  sanitizeRequestBodyForDiagnostic,
   splitInstallmentsCents,
   sumCents,
   toUTCISO,
@@ -75,7 +80,7 @@ describe('@zinc/shared - datas e erros padrão', () => {
     expect(formatDateTimeBR(iso)).toBe('15/06/2026 12:30');
   });
 
-  it('serializa AppError no formato padrão da API', () => {
+  it('serializa AppError no formato padrão da API e possui catálogo completo de códigos', () => {
     const err = new AppError({
       code: ErrorCode.INVALID_DOCUMENT,
       message: 'CNPJ inválido.',
@@ -90,5 +95,92 @@ describe('@zinc/shared - datas e erros padrão', () => {
         details: {field: 'cnpj'},
       },
     });
+
+    for (const code of Object.values(ErrorCode)) {
+      expect(ERROR_CATALOG[code]).toBeDefined();
+      expect(ERROR_CATALOG[code].userMessage.length).toBeGreaterThan(5);
+    }
+  });
+});
+
+describe('@zinc/shared - ETAPA 4 sanitização e formato do relatório de IA', () => {
+  it('mascara CPF, CNPJ, e-mail, telefone, senha, token, cookie, autorização e número de cartão', () => {
+    const raw = [
+      'Cliente CPF 529.982.247-25 CNPJ 11.222.333/0001-81',
+      'Email maria.silva@zincfestas.com.br fone (11) 98765-4321',
+      'Authorization: Bearer segredoSuperSecreto123',
+      'Cookie: zinc_session=tokensecretoabc',
+      '{"password":"MinhaSenha123","pin":"4321"}',
+      'Cartão 4532 1111 2222 9876 código ZINC-AB12-CD34',
+    ].join(' | ');
+
+    const clean = sanitizeDiagnosticText(raw);
+
+    expect(clean).not.toContain('529.982.247-25');
+    expect(clean).toContain('***.***.***-25');
+    expect(clean).not.toContain('11.222.333/0001-81');
+    expect(clean).toContain('**.***.***/****-81');
+    expect(clean).not.toContain('maria.silva@zincfestas.com.br');
+    expect(clean).toContain('m***@zincfestas.com.br');
+    expect(clean).not.toContain('98765-4321');
+    expect(clean).toContain('(**) *****-4321');
+    expect(clean).not.toContain('segredoSuperSecreto123');
+    expect(clean).not.toContain('tokensecretoabc');
+    expect(clean).not.toContain('MinhaSenha123');
+    expect(clean).not.toContain('"4321"');
+    expect(clean).not.toContain('4532 1111 2222 9876');
+    expect(clean).toContain('**** **** **** 9876');
+    expect(clean).not.toContain('ZINC-AB12-CD34');
+  });
+
+  it('filtra campos permitidos no corpo da requisição e formata relatório Markdown completo', () => {
+    const sanitizedBody = sanitizeRequestBodyForDiagnostic({
+      name: 'Caixa Central',
+      password: 'segredo-nao-pode-vazar',
+      cpf: '529.982.247-25',
+      campoDesconhecido: 'omitir-isto',
+    });
+
+    expect(sanitizedBody).toEqual({
+      name: 'Caixa Central',
+      password: '[PROTEGIDO]',
+      cpf: '[PROTEGIDO]',
+      campoDesconhecido: '[OMITIDO]',
+    });
+
+    const report = formatDiagnosticReportMarkdown({
+      appVersion: '0.1.0',
+      schemaVersion: '0003_etapa4_diagnostics',
+      companyName: 'ZiNC Decorações & Festas',
+      screen: 'Caixa PDV',
+      route: '/pdv',
+      userAction: 'Fechar venda rápida',
+      os: 'Linux 6.8',
+      mode: 'desktop-servidor',
+      request: {
+        method: 'POST',
+        path: '/api/v1/sales',
+        status: 500,
+        code: 'INTERNAL_ERROR',
+        requestId: 'req-abc-999',
+        body: {name: 'Teste', password: '123'},
+      },
+      technicalMessage: 'Erro ao gravar venda para 529.982.247-25',
+      serverStackOmittedReason: 'Perfil sem permissão diagnostics:view',
+      breadcrumbs: [
+        {
+          at: '2026-06-15T15:30:00.000Z',
+          kind: 'action',
+          message: 'Clicou em Finalizar',
+          requestId: 'req-abc-999',
+        },
+      ],
+    });
+
+    expect(report.startsWith(DIAGNOSTIC_COPY_HEADER)).toBe(true);
+    expect(report).toContain('req-abc-999');
+    expect(report).toContain('ZiNC Decorações & Festas');
+    expect(report).toContain('Pilha do servidor omitida');
+    expect(report).not.toContain('529.982.247-25');
   });
 });

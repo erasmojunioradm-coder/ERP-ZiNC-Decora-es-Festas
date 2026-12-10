@@ -4,6 +4,14 @@ export interface DesktopModeConfig {
   port: number;
 }
 
+export interface DesktopDiagnosticContext {
+  mode: 'server' | 'client' | null;
+  serverAddress: string;
+  os: string;
+  appVersion: string;
+  recentLogs: string[];
+}
+
 export interface ZincDesktopBridge {
   isElectron: boolean;
   platform: string;
@@ -16,6 +24,8 @@ export interface ZincDesktopBridge {
   }>;
   setClientMode: (address: string) => Promise<{ok: boolean; url?: string; error?: string}>;
   resetMode: () => Promise<void>;
+  getDiagnosticContext: () => Promise<DesktopDiagnosticContext>;
+  reportError: (payload: {message: string; stack?: string; route?: string}) => Promise<void>;
 }
 
 declare global {

@@ -2,7 +2,7 @@ import {PrismaClient} from '@prisma/client';
 import {ALL_PERMISSION_KEYS, INITIAL_ROLE_PRESETS, PERMISSION_CATALOG} from '@zinc/shared';
 import {ensureDataPaths, type DataPaths} from './paths.js';
 
-export const CURRENT_SCHEMA_VERSION = '0002_etapa3_auth_company';
+export const CURRENT_SCHEMA_VERSION = '0003_etapa4_diagnostics';
 
 export interface DatabaseContext {
   prisma: PrismaClient;
@@ -274,6 +274,41 @@ export async function initializeDatabase(customDataDir?: string): Promise<Databa
     );
   `);
 
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "DiagnosticError" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "requestId" TEXT NOT NULL,
+      "source" TEXT NOT NULL DEFAULT 'server',
+      "severity" TEXT NOT NULL DEFAULT 'error',
+      "code" TEXT NOT NULL DEFAULT 'INTERNAL_ERROR',
+      "httpStatus" INTEGER,
+      "method" TEXT,
+      "path" TEXT,
+      "route" TEXT,
+      "screen" TEXT,
+      "userAction" TEXT,
+      "message" TEXT NOT NULL,
+      "stack" TEXT,
+      "contextJson" TEXT,
+      "actorUserId" TEXT,
+      "actorName" TEXT,
+      "resolved" BOOLEAN NOT NULL DEFAULT false,
+      "resolvedAt" DATETIME,
+      "resolvedByUserId" TEXT,
+      "resolvedByName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "DiagnosticError_requestId_idx" ON "DiagnosticError"("requestId");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "DiagnosticError_resolved_createdAt_idx" ON "DiagnosticError"("resolved", "createdAt");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "DiagnosticError_source_createdAt_idx" ON "DiagnosticError"("source", "createdAt");`,
+  );
+
   // Sincronizar catálogo de permissões
   for (const perm of PERMISSION_CATALOG) {
     await prisma.permission.upsert({
@@ -310,6 +345,21 @@ export async function initializeDatabase(customDataDir?: string): Promise<Databa
           permissions: {
             create: permKeys.map((permissionKey) => ({permissionKey})),
           },
+        },
+      });
+    } else if (existingRole.code === 'ADMINISTRADOR') {
+      // Garantir que bancos migrados da Etapa 3 recebam a permissão diagnostics:view no Administrador
+      await prisma.rolePermission.upsert({
+        where: {
+          roleId_permissionKey: {
+            roleId: existingRole.id,
+            permissionKey: 'diagnostics:view',
+          },
+        },
+        update: {},
+        create: {
+          roleId: existingRole.id,
+          permissionKey: 'diagnostics:view',
         },
       });
     }

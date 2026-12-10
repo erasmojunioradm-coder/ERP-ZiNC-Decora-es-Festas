@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {SYSTEM_CONSTANTS, type HealthResponse} from '@zinc/shared';
+import {sanitizeDiagnosticText, SYSTEM_CONSTANTS, type HealthResponse} from '@zinc/shared';
 
 interface DesktopConfig {
   mode: 'server' | 'client' | null;
@@ -61,6 +61,53 @@ function resolveUserDataDir(): string {
   }
   const xdg = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
   return path.join(xdg, SYSTEM_CONSTANTS.DATA_DIR_NAME);
+}
+
+function getDesktopLogPath(): string {
+  const logsDir = path.join(resolveUserDataDir(), 'logs');
+  fs.mkdirSync(logsDir, {recursive: true});
+  return path.join(logsDir, 'zinc-desktop.log');
+}
+
+function appendDesktopLog(
+  level: 'info' | 'warn' | 'error',
+  event: string,
+  message: string,
+  stack?: string,
+): void {
+  try {
+    const filePath = getDesktopLogPath();
+    if (fs.existsSync(filePath) && fs.statSync(filePath).size > 1024 * 1024) {
+      const backup = `${filePath}.1`;
+      if (fs.existsSync(backup)) fs.unlinkSync(backup);
+      fs.renameSync(filePath, backup);
+    }
+    const line = JSON.stringify({
+      ts: new Date().toISOString(),
+      level,
+      event,
+      message: sanitizeDiagnosticText(message, 1200),
+      ...(stack ? {stack: sanitizeDiagnosticText(stack, 3000)} : {}),
+    });
+    fs.appendFileSync(filePath, `${line}\n`, 'utf8');
+  } catch {
+    // Nunca interromper processo desktop por erro em arquivo de log
+  }
+}
+
+function readRecentDesktopLogs(limit = 20): string[] {
+  try {
+    const filePath = getDesktopLogPath();
+    if (!fs.existsSync(filePath)) return [];
+    const lines = fs
+      .readFileSync(filePath, 'utf8')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    return lines.slice(-limit).map((l) => sanitizeDiagnosticText(l, 400));
+  } catch {
+    return [];
+  }
 }
 
 function resolveServerPaths(): {entry: string; staticDir: string} {
@@ -136,14 +183,19 @@ async function startEmbeddedServer(port: number): Promise<HealthResponse> {
   });
 
   serverProcess.stdout?.on('data', (chunk) => {
-    console.log(`[server] ${String(chunk).trim()}`);
+    const msg = String(chunk).trim();
+    console.log(`[server] ${msg}`);
+    appendDesktopLog('info', 'embedded_server_stdout', msg);
   });
 
   serverProcess.stderr?.on('data', (chunk) => {
-    console.error(`[server-err] ${String(chunk).trim()}`);
+    const msg = String(chunk).trim();
+    console.error(`[server-err] ${msg}`);
+    appendDesktopLog('error', 'embedded_server_stderr', msg);
   });
 
-  serverProcess.on('exit', () => {
+  serverProcess.on('exit', (code) => {
+    appendDesktopLog('warn', 'embedded_server_exit', `Processo do servidor encerrado (código ${code ?? 'n/a'}).`);
     serverProcess = null;
   });
 
@@ -319,6 +371,27 @@ function registerIpcHandlers(): void {
     saveConfig({...current, mode: null});
     await openModeChooser();
   });
+
+  ipcMain.handle('zinc:get-diagnostic-context', () => {
+    const cfg = readConfig();
+    return {
+      mode: cfg.mode,
+      serverAddress: cfg.serverAddress,
+      os: `${os.type()} ${os.release()} (${os.arch()})`,
+      appVersion: SYSTEM_CONSTANTS.APP_VERSION,
+      recentLogs: readRecentDesktopLogs(20),
+    };
+  });
+
+  ipcMain.handle('zinc:report-error', (_event: unknown, rawPayload: unknown) => {
+    const payload = (rawPayload ?? {}) as {message?: string; stack?: string; route?: string};
+    appendDesktopLog(
+      'error',
+      'renderer_reported_error',
+      `${payload.route ? `[${payload.route}] ` : ''}${payload.message ?? 'Erro reportado pela interface'}`,
+      payload.stack,
+    );
+  });
 }
 
 async function createWindow(): Promise<void> {
@@ -337,6 +410,22 @@ async function createWindow(): Promise<void> {
     },
   });
 
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    const reason = JSON.stringify(details ?? {});
+    appendDesktopLog('error', 'render_process_gone', `Renderer encerrado inesperadamente: ${reason}`);
+  });
+
+  mainWindow.webContents.on(
+    'did-fail-load',
+    (_event, errorCode, errorDescription, validatedURL) => {
+      appendDesktopLog(
+        'error',
+        'did_fail_load',
+        `Falha ao carregar tela (${errorCode}): ${errorDescription} em ${validatedURL}`,
+      );
+    },
+  );
+
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -344,7 +433,17 @@ async function createWindow(): Promise<void> {
   await launchActiveMode();
 }
 
+process.on('uncaughtException', (error) => {
+  appendDesktopLog('error', 'desktop_uncaught_exception', error.message, error.stack);
+});
+
+process.on('unhandledRejection', (reason) => {
+  const err = reason instanceof Error ? reason : new Error(String(reason));
+  appendDesktopLog('error', 'desktop_unhandled_rejection', err.message, err.stack);
+});
+
 app.whenReady().then(async () => {
+  appendDesktopLog('info', 'desktop_ready', `Aplicativo Desktop iniciado (${process.platform}).`);
   installDesktopMenu();
   registerIpcHandlers();
   await createWindow();
