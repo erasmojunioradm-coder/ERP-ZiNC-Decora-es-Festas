@@ -1,0 +1,23 @@
+{
+  "name": "@zinc/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "node scripts/build.mjs && node scripts/prepare-resources.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src",
+    "test": "vitest run",
+    "build:win": "pnpm build && electron-builder --win nsis --publish never",
+    "build:linux": "pnpm build && electron-builder --linux deb --publish never"
+  },
+  "dependencies": {
+    "@zinc/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12"
+  }
+}

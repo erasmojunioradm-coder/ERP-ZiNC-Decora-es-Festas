@@ -1,0 +1,6 @@
+# Suposições Técnicas Registradas (SUPOSICOES.md)
+
+1. **Prisma 6.19.3:** Fixado na série `6.x` em vez de `7.x`/`8.0.0-rc` para manter compatibilidade integral com `binaryTargets = ["native", "windows", "debian-openssl-3.0.x"]` no `schema.prisma`, motores nativos SQLite locais offline e desempacotamento fora do `app.asar` conforme exigido na ETAPA 1.
+2. **Orquestração dev unificada para AI Studio + Navegador (`scripts/dev.ts`):** Para que o preview do Google AI Studio funcione diretamente na porta `3000` sem precisar de dois terminais manuais, `npm run dev` / `pnpm dev` inicia o servidor Fastify na porta `4320` (ou `ZINC_PORT`) e o servidor Vite na porta `3000` com proxy transparente de `/health` e `/api` para o Fastify.
+3. **Empacotamento do servidor e desktop via esbuild:** O servidor (`apps/server`) e os processos Electron (`apps/desktop`) são compilados com `esbuild`, embutindo `@zinc/shared` diretamente do código-fonte TypeScript sem etapa prévia de build no pacote compartilhado.
+4. **Declaração `electron-shim.d.ts` no desktop:** Mantida para permitir `typecheck` do pacote `@zinc/desktop` mesmo em ambientes web (como o Google AI Studio) onde o binário nativo do Electron não precisa ser baixado, enquanto o `apps/desktop/package.json` declara `electron` e `electron-builder` para o build real no GitHub Actions.

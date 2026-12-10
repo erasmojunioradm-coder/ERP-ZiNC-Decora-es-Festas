@@ -1,0 +1,114 @@
+name: CI - Verificação e Testes (ZiNC Decorações & Festas)
+
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+
+jobs:
+  verify:
+    name: Typecheck, Testes e Varredura de Isolamento
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar código-fonte
+        uses: actions/checkout@v4
+
+      - name: Configurar pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Preparar pasta de logs
+        run: mkdir -p ci-logs
+
+      - name: Instalar dependências
+        id: install
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          pnpm install --no-frozen-lockfile 2>&1 | tee ci-logs/install.log
+
+      - name: Gerar Prisma Client
+        id: prisma
+        if: always()
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          pnpm --filter @zinc/server prisma:generate 2>&1 | tee ci-logs/prisma.log
+
+      - name: Verificar tipos (Typecheck)
+        id: typecheck
+        if: always()
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          pnpm -r typecheck 2>&1 | tee ci-logs/typecheck.log
+
+      - name: Executar testes automatizados
+        id: test
+        if: always()
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          pnpm test 2>&1 | tee ci-logs/test.log
+
+      - name: Varredura de isolamento e escopo exclusivo
+        id: isolation
+        if: always()
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          pnpm check:isolation 2>&1 | tee ci-logs/isolation.log
+
+      - name: Gravar Resumo para copiar e colar na IA
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## Resumo de verificação — ZiNC Decorações & Festas"
+            echo ""
+            echo "| Etapa | Resultado |"
+            echo "|---|---|"
+            echo "| Instalação | ${{ steps.install.outcome }} |"
+            echo "| Prisma Generate | ${{ steps.prisma.outcome }} |"
+            echo "| Typecheck | ${{ steps.typecheck.outcome }} |"
+            echo "| Testes (Vitest) | ${{ steps.test.outcome }} |"
+            echo "| Isolamento | ${{ steps.isolation.outcome }} |"
+            echo ""
+            echo "### Resumo para copiar e colar na IA"
+            echo '```text'
+            echo "Corrija estes erros no ERP ZINC Decoracoes (GitHub Actions CI):"
+            echo ""
+            echo "--- Primeiros 60 erros de typecheck ---"
+            (grep -E "error TS|ERR!|Error:" ci-logs/typecheck.log || echo "Nenhum erro de typecheck encontrado.") | head -n 60
+            echo ""
+            echo "--- Falhas de testes ---"
+            (grep -E "FAIL |AssertionError|Error:|× " ci-logs/test.log || echo "Nenhuma falha de teste encontrada.") | head -n 60
+            echo ""
+            echo "--- Isolamento ---"
+            cat ci-logs/isolation.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Salvar logs completos como artefato
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-logs
+          path: ci-logs/
+
+      - name: Falhar workflow se alguma verificação falhou
+        if: |
+          steps.install.outcome == 'failure' ||
+          steps.prisma.outcome == 'failure' ||
+          steps.typecheck.outcome == 'failure' ||
+          steps.test.outcome == 'failure' ||
+          steps.isolation.outcome == 'failure'
+        run: exit 1

@@ -1,0 +1,56 @@
+appId: com.zinc.decoracoes
+productName: ERP ZINC Decoracoes
+copyright: Copyright © ZiNC Decorações & Festas
+directories:
+  output: release
+  buildResources: build
+asar: true
+asarUnpack:
+  - "**/.prisma/**"
+  - "**/@prisma/**"
+  - "**/prisma/**"
+files:
+  - dist/**/*
+  - package.json
+extraResources:
+  - from: resources/server
+    to: server
+  - from: resources/web
+    to: web
+  - from: resources/mode-chooser.html
+    to: mode-chooser.html
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: ERP ZINC Decoracoes
+  deleteAppDataOnUninstall: false
+  include: build/installer.nsh
+linux:
+  target:
+    - target: deb
+      arch:
+        - x64
+  icon: build/icon.png
+  category: Office
+  maintainer: ZiNC Decoracoes & Festas <suporte@zincdecoracoes.local>
+  synopsis: ERP ZiNC Decorações & Festas (PDV, Vendas, Locação e Encomendas)
+deb:
+  packageCategory: office
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1

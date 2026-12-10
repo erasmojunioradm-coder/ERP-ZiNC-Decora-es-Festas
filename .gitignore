@@ -1,0 +1,17 @@
+node_modules/
+/build/
+!apps/desktop/build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+.zinc-data/
+ci-logs/
+apps/desktop/release/
+apps/desktop/resources/
+*.db
+*.db-wal
+*.db-shm
+

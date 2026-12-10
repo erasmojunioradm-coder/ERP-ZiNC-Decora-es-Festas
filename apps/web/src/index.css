@@ -1,0 +1,42 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@import "@fontsource/plus-jakarta-sans/400.css";
+@import "@fontsource/plus-jakarta-sans/500.css";
+@import "@fontsource/plus-jakarta-sans/600.css";
+@import "@fontsource/plus-jakarta-sans/700.css";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+
+:root {
+  --zinc-brand: #7c3aed;
+  --zinc-brand-hover: #6d28d9;
+  --zinc-accent: #ec4899;
+  --zinc-surface: #ffffff;
+  --zinc-canvas: #f8fafc;
+}
+
+.dark {
+  --zinc-brand: #8b5cf6;
+  --zinc-brand-hover: #7c3aed;
+  --zinc-accent: #f472b6;
+  --zinc-surface: #0f172a;
+  --zinc-canvas: #090d16;
+}
+
+@layer base {
+  html {
+    font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

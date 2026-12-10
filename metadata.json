@@ -1,0 +1,6 @@
+{
+  "name": "ERP ZiNC Decorações & Festas",
+  "description": "Sistema independente de gestão (PDV, vendas, locação de acervo e encomendas) exclusivo da ZiNC Decorações & Festas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
