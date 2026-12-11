@@ -16,6 +16,8 @@ const IGNORE_DIRS = new Set([
   '.git',
   'dist',
   'release',
+  'resources',
+  'ci-logs',
   '.zinc-data',
   'public',
 ]);

@@ -1,6 +1,7 @@
 appId: com.zinc.decoracoes
 productName: ERP ZINC Decoracoes
 copyright: Copyright © ZiNC Decorações & Festas
+electronVersion: "35.1.5"
 directories:
   output: release
   buildResources: build

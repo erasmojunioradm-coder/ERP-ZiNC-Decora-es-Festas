@@ -11,6 +11,8 @@ export default tseslint.config(
       '.zinc-data/**',
       'public/**',
       'apps/desktop/release/**',
+      'apps/desktop/resources/**',
+      'ci-logs/**',
     ],
   },
   js.configs.recommended,

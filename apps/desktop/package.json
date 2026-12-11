@@ -1,6 +1,8 @@
 {
   "name": "@zinc/desktop",
   "version": "0.1.0",
+  "description": "ERP ZiNC Decorações & Festas (PDV, Vendas, Locação e Encomendas)",
+  "author": "ZiNC Decorações & Festas <suporte@zincdecoracoes.local>",
   "private": true,
   "type": "module",
   "main": "dist/main.js",
@@ -17,7 +19,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
-    "electron": "^35.1.5",
+    "electron": "35.1.5",
     "electron-builder": "^26.0.12"
   }
 }
