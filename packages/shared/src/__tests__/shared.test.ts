@@ -2,7 +2,14 @@ import {describe, expect, it} from 'vitest';
 import {
   allocateCents,
   AppError,
+  applyPercentAdjustmentCents,
+  buildRentalQrPayload,
+  calculateMarginBpsFromPrices,
+  calculateServiceEstimateCents,
+  calculateSuggestedRentalPriceCents,
+  calculateSuggestedSalePriceCents,
   DIAGNOSTIC_COPY_HEADER,
+  encodeCode128Pattern,
   ERROR_CATALOG,
   ErrorCode,
   formatBRL,
@@ -13,11 +20,16 @@ import {
   formatDateTimeBR,
   formatDiagnosticReportMarkdown,
   formatPhoneBR,
+  formatRentalAssetCode,
   generateCsvText,
+  generateLabelsPdfBytes,
+  generateQrMatrix,
   generateXlsxBytes,
+  getEffectiveProductPriceCents,
   isValidCNPJ,
   isValidCPF,
   isValidCpfOrCnpj,
+  normalizeCategoryPrefix,
   normalizePhoneDigits,
   parseBRLToCents,
   parseCsvText,
@@ -243,3 +255,73 @@ describe('@zinc/shared - ETAPA 5 pessoas, comissões e planilhas Excel/CSV', () 
   });
 });
 
+describe('@zinc/shared - ETAPA 6 catálogo, locação, serviços, código de barras e PDF', () => {
+  it('calcula margem, diária sugerida de locação, reajuste em massa e vigência promocional', () => {
+    expect(calculateSuggestedSalePriceCents(1000, 5000)).toBe(1500);
+    expect(calculateMarginBpsFromPrices(1000, 1500)).toBe(5000);
+    expect(calculateSuggestedRentalPriceCents(30000, 3000)).toBe(9000);
+    expect(applyPercentAdjustmentCents(5000, 1000)).toBe(5500);
+    expect(applyPercentAdjustmentCents(5000, -1000)).toBe(4500);
+
+    const active = getEffectiveProductPriceCents(
+      {
+        salePriceCents: 2500,
+        promoPriceCents: 1990,
+        promoStartAt: '2026-01-01T00:00:00.000Z',
+        promoEndAt: '2026-12-31T23:59:59.000Z',
+      },
+      new Date('2026-06-15T12:00:00.000Z'),
+    );
+    expect(active).toEqual({effectivePriceCents: 1990, isPromoActive: true});
+
+    const expired = getEffectiveProductPriceCents(
+      {
+        salePriceCents: 2500,
+        promoPriceCents: 1990,
+        promoStartAt: '2025-01-01T00:00:00.000Z',
+        promoEndAt: '2025-12-31T23:59:59.000Z',
+      },
+      new Date('2026-06-15T12:00:00.000Z'),
+    );
+    expect(expired).toEqual({effectivePriceCents: 2500, isPromoActive: false});
+  });
+
+  it('formata códigos patrimoniais, estima serviços e gera PDF 1.4 offline com Code 128 e QR Code', () => {
+    expect(normalizeCategoryPrefix('Arcos e Painéis')).toBe('ARCO');
+    expect(formatRentalAssetCode('ARC', 7)).toBe('ARC-0007');
+    expect(buildRentalQrPayload('arc-0007')).toBe('ZINC-PAT:ARC-0007');
+
+    expect(
+      calculateServiceEstimateCents(
+        {
+          pricingMode: 'DISTANCE',
+          basePriceCents: 3000,
+          unitPriceCents: 500,
+          distanceRules: [{label: 'Centro', maxKm: 5, priceCents: 4500}],
+        },
+        {neighborhood: 'Centro'},
+      ),
+    ).toBe(4500);
+
+    const code128 = encodeCode128Pattern('7891234560001');
+    expect(code128.totalModules).toBeGreaterThan(40);
+    const qr = generateQrMatrix('ZINC-PAT:ARC-0001');
+    expect(qr.size).toBeGreaterThanOrEqual(21);
+
+    const pdf = generateLabelsPdfBytes([
+      {
+        kind: 'RENTAL_ASSET',
+        code: 'ARC-0001',
+        qrValue: 'ZINC-PAT:ARC-0001',
+        title: 'Arco Romano Dourado 2,10m',
+        priceCents: 9000,
+        priceLabel: 'Diária',
+        location: 'Galpão A1',
+        companyName: 'ZiNC Decorações & Festas',
+      },
+    ]);
+    const header = new TextDecoder().decode(pdf.slice(0, 8));
+    expect(header.startsWith('%PDF-1.4')).toBe(true);
+    expect(pdf.length).toBeGreaterThan(600);
+  });
+});

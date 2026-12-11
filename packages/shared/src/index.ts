@@ -5,3 +5,6 @@ export * from './errors.js';
 export * from './permissions.js';
 export * from './diagnostics.js';
 export * from './people.js';
+export * from './catalog.js';
+export * from './barcodes.js';
+export * from './labels-pdf.js';

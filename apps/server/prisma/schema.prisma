@@ -265,9 +265,10 @@ model Customer {
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
-  emails    CustomerEmail[]
-  phones    CustomerPhone[]
-  addresses CustomerAddress[]
+  emails             CustomerEmail[]
+  phones             CustomerPhone[]
+  addresses          CustomerAddress[]
+  rentalCustomPrices RentalCustomerPrice[]
 
   @@index([documentNormalized])
   @@index([name])
@@ -371,4 +372,312 @@ model Attachment {
 
   @@index([entityType, entityId, createdAt])
 }
+
+model CatalogCategory {
+  id         String   @id @default(uuid())
+  kind       String   @default("PRODUCT")
+  parentId   String?
+  name       String
+  codePrefix String   @default("ACE")
+  iconName   String   @default("Package")
+  colorHex   String   @default("#7C3AED")
+  active     Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  parent                  CatalogCategory?    @relation("CategoryHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
+  children                CatalogCategory[]   @relation("CategoryHierarchy")
+  productsByCategory      Product[]           @relation("ProductCategory")
+  productsBySubcategory   Product[]           @relation("ProductSubcategory")
+  rentalModelsByCategory  RentalModel[]       @relation("RentalCategory")
+  rentalModelsBySubcat    RentalModel[]       @relation("RentalSubcategory")
+  services                DecorationService[]
+
+  @@index([kind, active])
+  @@index([parentId])
+}
+
+model Product {
+  id              String    @id @default(uuid())
+  sku             String    @unique
+  name            String
+  description     String?
+  categoryId      String?
+  subcategoryId   String?
+  brand           String?
+  unit            String    @default("UNIDADE")
+  costCents       Int       @default(0)
+  marginBps       Int       @default(0)
+  salePriceCents  Int       @default(0)
+  promoPriceCents Int?
+  promoStartAt    DateTime?
+  promoEndAt      DateTime?
+  minStockQty     Int       @default(0)
+  currentStockQty Int       @default(0)
+  storeLocation   String?
+  ncm             String?
+  cest            String?
+  fiscalOrigin    String?
+  cfop            String?
+  theme           String?
+  color           String?
+  notes           String?
+  salesCount      Int       @default(0)
+  lastMovedAt     DateTime?
+  active          Boolean   @default(true)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  category    CatalogCategory? @relation("ProductCategory", fields: [categoryId], references: [id], onDelete: SetNull)
+  subcategory CatalogCategory? @relation("ProductSubcategory", fields: [subcategoryId], references: [id], onDelete: SetNull)
+  barcodes    ProductBarcode[]
+  variants    ProductVariant[]
+  photos      CatalogPhoto[]
+  kitItems    KitItem[]
+
+  @@index([name])
+  @@index([categoryId, active])
+  @@index([active, salesCount])
+}
+
+model ProductBarcode {
+  id        String  @id @default(uuid())
+  productId String
+  barcode   String  @unique
+  isPrimary Boolean @default(false)
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId])
+}
+
+model ProductVariant {
+  id             String  @id @default(uuid())
+  productId      String
+  sku            String  @unique
+  barcode        String?
+  color          String?
+  size           String?
+  modelName      String?
+  theme          String?
+  costCents      Int?
+  salePriceCents Int?
+  stockQty       Int     @default(0)
+  minStockQty    Int     @default(0)
+  active         Boolean @default(true)
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId])
+  @@index([barcode])
+}
+
+model RentalModel {
+  id                      String    @id @default(uuid())
+  code                    String    @unique
+  name                    String
+  description             String?
+  categoryId              String?
+  subcategoryId           String?
+  dimensions              String?
+  weightGrams             Int?
+  color                   String?
+  sizeLabel               String?
+  modelSpec               String?
+  theme                   String?
+  characterOrPrint        String?
+  material                String?
+  costCents               Int       @default(0)
+  rentalPercentBps        Int       @default(3000)
+  suggestedDailyPriceCents Int      @default(0)
+  dailyPriceCents         Int       @default(0)
+  weekendPriceCents       Int?
+  weekPriceCents          Int?
+  packagePriceCents       Int?
+  replacementValueCents   Int       @default(0)
+  depositCents            Int       @default(0)
+  lateFeeDailyCents       Int       @default(0)
+  prepTurnoverHours       Int       @default(12)
+  totalRentalsCount       Int       @default(0)
+  lastRentedAt            DateTime?
+  notes                   String?
+  active                  Boolean   @default(true)
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+
+  category       CatalogCategory?      @relation("RentalCategory", fields: [categoryId], references: [id], onDelete: SetNull)
+  subcategory    CatalogCategory?      @relation("RentalSubcategory", fields: [subcategoryId], references: [id], onDelete: SetNull)
+  photos         CatalogPhoto[]
+  units          RentalUnit[]
+  customerPrices RentalCustomerPrice[]
+  kitItems       KitItem[]
+
+  @@index([name])
+  @@index([categoryId, active])
+  @@index([active, totalRentalsCount])
+}
+
+model RentalUnit {
+  id                   String    @id @default(uuid())
+  rentalModelId        String
+  assetCode            String    @unique
+  qrCodePayload        String    @unique
+  status               String    @default("AVAILABLE")
+  acquiredAt           DateTime?
+  acquisitionCostCents Int       @default(0)
+  warehouseLocation    String?
+  usageCount           Int       @default(0)
+  notes                String?
+  active               Boolean   @default(true)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  rentalModel RentalModel       @relation(fields: [rentalModelId], references: [id], onDelete: Cascade)
+  events      RentalUnitEvent[]
+
+  @@index([rentalModelId, status])
+  @@index([status, active])
+}
+
+model RentalUnitEvent {
+  id             String   @id @default(uuid())
+  rentalUnitId   String
+  eventType      String
+  previousStatus String?
+  newStatus      String?
+  costCents      Int      @default(0)
+  notes          String?
+  actorUserId    String?
+  actorName      String?
+  createdAt      DateTime @default(now())
+
+  rentalUnit RentalUnit @relation(fields: [rentalUnitId], references: [id], onDelete: Cascade)
+
+  @@index([rentalUnitId, createdAt])
+}
+
+model RentalCustomerPrice {
+  id                String   @id @default(uuid())
+  rentalModelId     String
+  customerId        String
+  dailyPriceCents   Int
+  weekendPriceCents Int?
+  weekPriceCents    Int?
+  notes             String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  rentalModel RentalModel @relation(fields: [rentalModelId], references: [id], onDelete: Cascade)
+  customer    Customer    @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@unique([rentalModelId, customerId])
+  @@index([customerId])
+}
+
+model DecorationService {
+  id                 String   @id @default(uuid())
+  code               String   @unique
+  name               String
+  description        String?
+  categoryId         String?
+  serviceType        String   @default("MONTAGEM")
+  pricingMode        String   @default("FIXED")
+  basePriceCents     Int      @default(0)
+  unitPriceCents     Int      @default(0)
+  estimatedMinutes   Int      @default(60)
+  requiredStaffCount Int      @default(1)
+  distanceRulesJson  String   @default("[]")
+  notes              String?
+  active             Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  category CatalogCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  kitItems KitItem[]
+
+  @@index([serviceType, active])
+}
+
+model Kit {
+  id               String   @id @default(uuid())
+  code             String   @unique
+  name             String
+  description      String?
+  theme            String?
+  color            String?
+  characterOrPrint String?
+  kitMode          String   @default("PEGUE_E_MONTE")
+  regularTotalCents Int     @default(0)
+  promoPriceCents  Int      @default(0)
+  depositCents     Int      @default(0)
+  notes            String?
+  active           Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  photos CatalogPhoto[]
+  items  KitItem[]
+
+  @@index([name])
+  @@index([theme, active])
+}
+
+model KitItem {
+  id               String  @id @default(uuid())
+  kitId            String
+  componentType    String
+  rentalModelId    String?
+  productId        String?
+  productVariantId String?
+  serviceId        String?
+  quantity         Int     @default(1)
+  unitPriceCents   Int     @default(0)
+  sortOrder        Int     @default(0)
+
+  kit         Kit                @relation(fields: [kitId], references: [id], onDelete: Cascade)
+  rentalModel RentalModel?       @relation(fields: [rentalModelId], references: [id], onDelete: SetNull)
+  product     Product?           @relation(fields: [productId], references: [id], onDelete: SetNull)
+  service     DecorationService? @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+
+  @@index([kitId])
+}
+
+model CatalogPhoto {
+  id            String   @id @default(uuid())
+  productId     String?
+  rentalModelId String?
+  kitId         String?
+  sortOrder     Int      @default(0)
+  caption       String?
+  dataUrl       String
+  createdAt     DateTime @default(now())
+
+  product     Product?     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  rentalModel RentalModel? @relation(fields: [rentalModelId], references: [id], onDelete: Cascade)
+  kit         Kit?         @relation(fields: [kitId], references: [id], onDelete: Cascade)
+
+  @@index([productId, sortOrder])
+  @@index([rentalModelId, sortOrder])
+  @@index([kitId, sortOrder])
+}
+
+model CatalogPriceHistory {
+  id                 String   @id @default(uuid())
+  itemType           String
+  itemId             String
+  itemCode           String
+  itemName           String
+  previousPriceCents Int
+  newPriceCents      Int
+  previousPromoCents Int?
+  newPromoCents      Int?
+  reason             String?
+  actorUserId        String?
+  actorName          String?
+  createdAt          DateTime @default(now())
+
+  @@index([itemType, itemId, createdAt])
+  @@index([createdAt])
+}
+
 

@@ -22,6 +22,11 @@ import {StaffAndSellersPage} from './StaffAndSellersPage.js';
 import {SuppliersPage} from './SuppliersPage.js';
 import {SystemConfigPage, type SystemStatusPayload} from './SystemConfigPage.js';
 import {UsersAndRolesPage} from './UsersAndRolesPage.js';
+import {KitsCatalogPage} from './catalog/KitsCatalogPage.js';
+import {ProductsCatalogPage} from './catalog/ProductsCatalogPage.js';
+import {RentalCatalogPage} from './catalog/RentalCatalogPage.js';
+import {ServicesCatalogPage} from './catalog/ServicesCatalogPage.js';
+import {VisualCatalogPage} from './catalog/VisualCatalogPage.js';
 
 export interface SectionHubProps {
   groupId: MenuGroupId;
@@ -98,6 +103,16 @@ export function SectionHubPage({
         return <SuppliersPage />;
       case 'equipe-comissoes':
         return <StaffAndSellersPage />;
+      case 'produtos-venda':
+        return <ProductsCatalogPage />;
+      case 'acervo-locacao':
+        return <RentalCatalogPage />;
+      case 'kits-pegue-monte':
+        return <KitsCatalogPage />;
+      case 'servicos-decoracao':
+        return <ServicesCatalogPage />;
+      case 'catalogo-visual':
+        return <VisualCatalogPage />;
       case 'painel-dono':
         return <PainelIndicadoresPage />;
       case 'dados-empresa':

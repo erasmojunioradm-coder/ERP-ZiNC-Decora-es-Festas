@@ -16,6 +16,9 @@ import {appendServerLog} from './diagnostics/logger.js';
 import {resolveServerPort} from './paths.js';
 import {registerAuthRoutes} from './routes/auth.js';
 import {registerAttachmentRoutes} from './routes/attachments.js';
+import {registerCatalogKitsAndServicesRoutes} from './routes/catalog-kits-services.js';
+import {registerCatalogProductRoutes} from './routes/catalog-products.js';
+import {registerCatalogRentalRoutes} from './routes/catalog-rentals.js';
 import {registerCompanyRoutes} from './routes/company.js';
 import {registerCustomerRoutes} from './routes/customers.js';
 import {
@@ -298,6 +301,9 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
   registerCustomerRoutes(app, db.prisma);
   registerSupplierRoutes(app, db.prisma);
   registerAttachmentRoutes(app, db.prisma, db.paths);
+  registerCatalogProductRoutes(app, db.prisma);
+  registerCatalogRentalRoutes(app, db.prisma);
+  registerCatalogKitsAndServicesRoutes(app, db.prisma);
 
   if (staticDir && fs.existsSync(staticDir)) {
     const resolvedStaticDir = path.resolve(staticDir);

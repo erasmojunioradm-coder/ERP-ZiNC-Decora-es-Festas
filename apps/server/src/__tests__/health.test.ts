@@ -39,7 +39,7 @@ describe('@zinc/server - /health e SQLite WAL', () => {
     expect(body.ok).toBe(true);
     expect(body.companyName).toBe('ZiNC Decorações & Festas');
     expect(body.version).toBe('0.1.0');
-    expect(body.schemaVersion).toBe('0004_etapa5_people_attachments');
+    expect(body.schemaVersion).toBe('0005_etapa6_catalog_rentals_kits_services');
     expect(body.dbStatus).toBe('ok');
     expect(body.journalMode).toBe('wal');
     expect(body.hasCompany).toBe(false);

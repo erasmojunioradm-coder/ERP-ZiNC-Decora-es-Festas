@@ -20,6 +20,9 @@ const ALLOWED_ENTITY_TYPES = new Set([
   'ORDER',
   'QUOTE',
   'PRODUCT',
+  'RENTAL_MODEL',
+  'KIT',
+  'SERVICE',
   'ASSET',
   'OTHER',
 ]);
@@ -124,7 +127,14 @@ const ENTITY_PERMISSION_MAP: Record<
     writeAny: ['quotes:edit', 'quotes:create'],
     label: 'orçamentos',
   },
-  PRODUCT: {readAny: ['catalog:view'], writeAny: ['catalog:edit'], label: 'catálogo'},
+  PRODUCT: {readAny: ['catalog:view'], writeAny: ['catalog:edit'], label: 'produtos'},
+  RENTAL_MODEL: {
+    readAny: ['rentals:catalog', 'catalog:view'],
+    writeAny: ['catalog:edit'],
+    label: 'acervo de locação',
+  },
+  KIT: {readAny: ['catalog:view'], writeAny: ['catalog:edit'], label: 'kits'},
+  SERVICE: {readAny: ['catalog:view'], writeAny: ['catalog:edit'], label: 'serviços'},
   ASSET: {readAny: ['assets:view'], writeAny: ['assets:edit'], label: 'patrimônio'},
 };
 

@@ -1,8 +1,8 @@
 # Pacote Vivo — ERP ZiNC Decorações & Festas
 
 - **Versão atual:** `0.1.0`
-- **Etapa concluída:** ETAPA 5 — Cadastros de pessoas (Clientes, Fornecedores, Equipe/Comissões, Anexos e Importação)
-- **Versão do esquema do banco:** `0004_etapa5_people_attachments` (SQLite WAL)
+- **Etapa concluída:** ETAPA 6 — Catálogo de produtos de venda, acervo de locação com patrimônio QR, kits e serviços
+- **Versão do esquema do banco:** `0005_etapa6_catalog_rentals_kits_services` (SQLite WAL)
 - **Porta padrão do servidor:** `4320` (`ZINC_PORT`)
 - **Pasta de dados isolada:** `ZINC_DATA_DIR` (padrão `AppData\ZINC-Decoracoes` no Windows e `~/.local/share/ZINC-Decoracoes` no Linux)
 
@@ -15,4 +15,5 @@
 | 3 | Assistente de primeiro acesso, login Argon2id, bloqueio por tentativas, recuperação de senha, empresa única, perfis RBAC (8 perfis + exceções), PIN PDV e auditoria | Concluído |
 | 4 | Diagnóstico de erros (`requestId`, log rotativo sanitizado, `ErrorBoundary`, captura global Web/Desktop, "Copiar erro para a IA", `diagnostics:view` e painel de diagnóstico) | Concluído |
 | 5 | Clientes PF/PJ com validação e duplicidade na mesma empresa, histórico base, Fornecedores, Equipe/Montadores e comissões diferenciadas, Anexos genéricos (foto/PDF), Assistente de importação CSV/Excel e busca rápida no Caixa PDV | Concluído |
-| 6–20 | Próximas etapas do sistema | Pendente |
+| 6 | Produtos de venda (variações, múltiplos barcodes, promoções), Acervo de locação (unidades patrimoniais sequenciais com QR Code, manutenção e preços por cliente), Serviços da loja, Kits Pegue e Monte com checagem por data, Catálogo Visual, reajuste em massa, histórico de preços e etiquetas PDF 100% offline | Concluído |
+| 7–20 | Próximas etapas do sistema | Pendente |

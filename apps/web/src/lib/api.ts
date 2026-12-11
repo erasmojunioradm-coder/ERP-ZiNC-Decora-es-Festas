@@ -162,18 +162,38 @@ export async function apiFetch<T>(
   return parsed as T;
 }
 
-export async function fetchAuthenticatedBlob(urlPath: string): Promise<Blob> {
-  const headers = new Headers();
+export async function fetchAuthenticatedFile(
+  urlPath: string,
+  options: Omit<RequestInit, 'body'> & {body?: unknown} = {},
+): Promise<{blob: Blob; filename?: string}> {
+  const method = (options.method ?? 'GET').toUpperCase();
+  const headers = new Headers(options.headers);
   headers.set('X-Requested-With', 'ZiNC-Web');
-  if (memorySessionToken) {
+  if (options.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (memorySessionToken && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${memorySessionToken}`);
   }
   const resp = await fetch(urlPath, {
+    ...options,
+    method,
     credentials: 'include',
     headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
   if (!resp.ok) {
     throw new Error(`Falha ao carregar arquivo (HTTP ${resp.status}).`);
   }
-  return resp.blob();
+  const disp = resp.headers.get('Content-Disposition') ?? '';
+  const match = disp.match(/filename="?([^";]+)"?/i);
+  return {
+    blob: await resp.blob(),
+    filename: match?.[1],
+  };
+}
+
+export async function fetchAuthenticatedBlob(urlPath: string): Promise<Blob> {
+  const {blob} = await fetchAuthenticatedFile(urlPath);
+  return blob;
 }

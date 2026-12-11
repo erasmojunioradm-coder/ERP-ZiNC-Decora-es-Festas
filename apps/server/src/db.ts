@@ -2,7 +2,7 @@ import {PrismaClient} from '@prisma/client';
 import {ALL_PERMISSION_KEYS, INITIAL_ROLE_PRESETS, PERMISSION_CATALOG} from '@zinc/shared';
 import {ensureDataPaths, type DataPaths} from './paths.js';
 
-export const CURRENT_SCHEMA_VERSION = '0004_etapa5_people_attachments';
+export const CURRENT_SCHEMA_VERSION = '0005_etapa6_catalog_rentals_kits_services';
 
 export interface DatabaseContext {
   prisma: PrismaClient;
@@ -16,6 +16,10 @@ const INITIAL_SEQUENCES = [
   {id: 'LOCACAO', prefix: 'LOC-', nextNumber: 1, padding: 6},
   {id: 'ENCOMENDA', prefix: 'ENC-', nextNumber: 1, padding: 6},
   {id: 'VENDA_PDV', prefix: 'PDV-', nextNumber: 1, padding: 6},
+  {id: 'PRODUTO', prefix: 'PRD-', nextNumber: 1, padding: 5},
+  {id: 'MODELO_LOCACAO', prefix: 'MOD-', nextNumber: 1, padding: 4},
+  {id: 'SERVICO', prefix: 'SRV-', nextNumber: 1, padding: 4},
+  {id: 'KIT', prefix: 'KIT-', nextNumber: 1, padding: 4},
 ];
 
 const INITIAL_SETTINGS = [
@@ -476,6 +480,339 @@ export async function initializeDatabase(customDataDir?: string): Promise<Databa
   `);
   await prisma.$executeRawUnsafe(
     `CREATE INDEX IF NOT EXISTS "Attachment_entityType_entityId_createdAt_idx" ON "Attachment"("entityType", "entityId", "createdAt");`,
+  );
+
+  // Tabelas ETAPA 6: Catálogo de Produtos, Acervo de Locação, Serviços, Kits, Fotos e Histórico de Preços
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "CatalogCategory" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "kind" TEXT NOT NULL DEFAULT 'PRODUCT',
+      "parentId" TEXT,
+      "name" TEXT NOT NULL,
+      "codePrefix" TEXT NOT NULL DEFAULT 'ACE',
+      "iconName" TEXT NOT NULL DEFAULT 'Package',
+      "colorHex" TEXT NOT NULL DEFAULT '#7C3AED',
+      "active" BOOLEAN NOT NULL DEFAULT true,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "CatalogCategory_parentId_fkey" FOREIGN KEY ("parentId") REFERENCES "CatalogCategory" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "CatalogCategory_kind_active_idx" ON "CatalogCategory"("kind", "active");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "CatalogCategory_parentId_idx" ON "CatalogCategory"("parentId");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "Product" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "sku" TEXT NOT NULL UNIQUE,
+      "name" TEXT NOT NULL,
+      "description" TEXT,
+      "categoryId" TEXT,
+      "subcategoryId" TEXT,
+      "brand" TEXT,
+      "unit" TEXT NOT NULL DEFAULT 'UNIDADE',
+      "costCents" INTEGER NOT NULL DEFAULT 0,
+      "marginBps" INTEGER NOT NULL DEFAULT 0,
+      "salePriceCents" INTEGER NOT NULL DEFAULT 0,
+      "promoPriceCents" INTEGER,
+      "promoStartAt" DATETIME,
+      "promoEndAt" DATETIME,
+      "minStockQty" INTEGER NOT NULL DEFAULT 0,
+      "currentStockQty" INTEGER NOT NULL DEFAULT 0,
+      "storeLocation" TEXT,
+      "ncm" TEXT,
+      "cest" TEXT,
+      "fiscalOrigin" TEXT,
+      "cfop" TEXT,
+      "theme" TEXT,
+      "color" TEXT,
+      "notes" TEXT,
+      "salesCount" INTEGER NOT NULL DEFAULT 0,
+      "lastMovedAt" DATETIME,
+      "active" BOOLEAN NOT NULL DEFAULT true,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "Product_categoryId_fkey" FOREIGN KEY ("categoryId") REFERENCES "CatalogCategory" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "Product_subcategoryId_fkey" FOREIGN KEY ("subcategoryId") REFERENCES "CatalogCategory" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "Product_name_idx" ON "Product"("name");`);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "Product_categoryId_active_idx" ON "Product"("categoryId", "active");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "Product_active_salesCount_idx" ON "Product"("active", "salesCount");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "ProductBarcode" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "productId" TEXT NOT NULL,
+      "barcode" TEXT NOT NULL UNIQUE,
+      "isPrimary" BOOLEAN NOT NULL DEFAULT false,
+      CONSTRAINT "ProductBarcode_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "ProductBarcode_productId_idx" ON "ProductBarcode"("productId");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "ProductVariant" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "productId" TEXT NOT NULL,
+      "sku" TEXT NOT NULL UNIQUE,
+      "barcode" TEXT,
+      "color" TEXT,
+      "size" TEXT,
+      "modelName" TEXT,
+      "theme" TEXT,
+      "costCents" INTEGER,
+      "salePriceCents" INTEGER,
+      "stockQty" INTEGER NOT NULL DEFAULT 0,
+      "minStockQty" INTEGER NOT NULL DEFAULT 0,
+      "active" BOOLEAN NOT NULL DEFAULT true,
+      CONSTRAINT "ProductVariant_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "ProductVariant_productId_idx" ON "ProductVariant"("productId");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "ProductVariant_barcode_idx" ON "ProductVariant"("barcode");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "RentalModel" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "code" TEXT NOT NULL UNIQUE,
+      "name" TEXT NOT NULL,
+      "description" TEXT,
+      "categoryId" TEXT,
+      "subcategoryId" TEXT,
+      "dimensions" TEXT,
+      "weightGrams" INTEGER,
+      "color" TEXT,
+      "sizeLabel" TEXT,
+      "modelSpec" TEXT,
+      "theme" TEXT,
+      "characterOrPrint" TEXT,
+      "material" TEXT,
+      "costCents" INTEGER NOT NULL DEFAULT 0,
+      "rentalPercentBps" INTEGER NOT NULL DEFAULT 3000,
+      "suggestedDailyPriceCents" INTEGER NOT NULL DEFAULT 0,
+      "dailyPriceCents" INTEGER NOT NULL DEFAULT 0,
+      "weekendPriceCents" INTEGER,
+      "weekPriceCents" INTEGER,
+      "packagePriceCents" INTEGER,
+      "replacementValueCents" INTEGER NOT NULL DEFAULT 0,
+      "depositCents" INTEGER NOT NULL DEFAULT 0,
+      "lateFeeDailyCents" INTEGER NOT NULL DEFAULT 0,
+      "prepTurnoverHours" INTEGER NOT NULL DEFAULT 12,
+      "totalRentalsCount" INTEGER NOT NULL DEFAULT 0,
+      "lastRentedAt" DATETIME,
+      "notes" TEXT,
+      "active" BOOLEAN NOT NULL DEFAULT true,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "RentalModel_categoryId_fkey" FOREIGN KEY ("categoryId") REFERENCES "CatalogCategory" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "RentalModel_subcategoryId_fkey" FOREIGN KEY ("subcategoryId") REFERENCES "CatalogCategory" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalModel_name_idx" ON "RentalModel"("name");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalModel_categoryId_active_idx" ON "RentalModel"("categoryId", "active");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalModel_active_totalRentalsCount_idx" ON "RentalModel"("active", "totalRentalsCount");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "RentalUnit" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "rentalModelId" TEXT NOT NULL,
+      "assetCode" TEXT NOT NULL UNIQUE,
+      "qrCodePayload" TEXT NOT NULL UNIQUE,
+      "status" TEXT NOT NULL DEFAULT 'AVAILABLE',
+      "acquiredAt" DATETIME,
+      "acquisitionCostCents" INTEGER NOT NULL DEFAULT 0,
+      "warehouseLocation" TEXT,
+      "usageCount" INTEGER NOT NULL DEFAULT 0,
+      "notes" TEXT,
+      "active" BOOLEAN NOT NULL DEFAULT true,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "RentalUnit_rentalModelId_fkey" FOREIGN KEY ("rentalModelId") REFERENCES "RentalModel" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalUnit_rentalModelId_status_idx" ON "RentalUnit"("rentalModelId", "status");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalUnit_status_active_idx" ON "RentalUnit"("status", "active");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "RentalUnitEvent" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "rentalUnitId" TEXT NOT NULL,
+      "eventType" TEXT NOT NULL,
+      "previousStatus" TEXT,
+      "newStatus" TEXT,
+      "costCents" INTEGER NOT NULL DEFAULT 0,
+      "notes" TEXT,
+      "actorUserId" TEXT,
+      "actorName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "RentalUnitEvent_rentalUnitId_fkey" FOREIGN KEY ("rentalUnitId") REFERENCES "RentalUnit" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalUnitEvent_rentalUnitId_createdAt_idx" ON "RentalUnitEvent"("rentalUnitId", "createdAt");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "RentalCustomerPrice" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "rentalModelId" TEXT NOT NULL,
+      "customerId" TEXT NOT NULL,
+      "dailyPriceCents" INTEGER NOT NULL,
+      "weekendPriceCents" INTEGER,
+      "weekPriceCents" INTEGER,
+      "notes" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "RentalCustomerPrice_rentalModelId_fkey" FOREIGN KEY ("rentalModelId") REFERENCES "RentalModel" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+      CONSTRAINT "RentalCustomerPrice_customerId_fkey" FOREIGN KEY ("customerId") REFERENCES "Customer" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE UNIQUE INDEX IF NOT EXISTS "RentalCustomerPrice_rentalModelId_customerId_key" ON "RentalCustomerPrice"("rentalModelId", "customerId");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalCustomerPrice_customerId_idx" ON "RentalCustomerPrice"("customerId");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "DecorationService" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "code" TEXT NOT NULL UNIQUE,
+      "name" TEXT NOT NULL,
+      "description" TEXT,
+      "categoryId" TEXT,
+      "serviceType" TEXT NOT NULL DEFAULT 'MONTAGEM',
+      "pricingMode" TEXT NOT NULL DEFAULT 'FIXED',
+      "basePriceCents" INTEGER NOT NULL DEFAULT 0,
+      "unitPriceCents" INTEGER NOT NULL DEFAULT 0,
+      "estimatedMinutes" INTEGER NOT NULL DEFAULT 60,
+      "requiredStaffCount" INTEGER NOT NULL DEFAULT 1,
+      "distanceRulesJson" TEXT NOT NULL DEFAULT '[]',
+      "notes" TEXT,
+      "active" BOOLEAN NOT NULL DEFAULT true,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "DecorationService_categoryId_fkey" FOREIGN KEY ("categoryId") REFERENCES "CatalogCategory" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "DecorationService_serviceType_active_idx" ON "DecorationService"("serviceType", "active");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "Kit" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "code" TEXT NOT NULL UNIQUE,
+      "name" TEXT NOT NULL,
+      "description" TEXT,
+      "theme" TEXT,
+      "color" TEXT,
+      "characterOrPrint" TEXT,
+      "kitMode" TEXT NOT NULL DEFAULT 'PEGUE_E_MONTE',
+      "regularTotalCents" INTEGER NOT NULL DEFAULT 0,
+      "promoPriceCents" INTEGER NOT NULL DEFAULT 0,
+      "depositCents" INTEGER NOT NULL DEFAULT 0,
+      "notes" TEXT,
+      "active" BOOLEAN NOT NULL DEFAULT true,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL
+    );
+  `);
+  await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "Kit_name_idx" ON "Kit"("name");`);
+  await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "Kit_theme_active_idx" ON "Kit"("theme", "active");`);
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "KitItem" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "kitId" TEXT NOT NULL,
+      "componentType" TEXT NOT NULL,
+      "rentalModelId" TEXT,
+      "productId" TEXT,
+      "productVariantId" TEXT,
+      "serviceId" TEXT,
+      "quantity" INTEGER NOT NULL DEFAULT 1,
+      "unitPriceCents" INTEGER NOT NULL DEFAULT 0,
+      "sortOrder" INTEGER NOT NULL DEFAULT 0,
+      CONSTRAINT "KitItem_kitId_fkey" FOREIGN KEY ("kitId") REFERENCES "Kit" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+      CONSTRAINT "KitItem_rentalModelId_fkey" FOREIGN KEY ("rentalModelId") REFERENCES "RentalModel" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "KitItem_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "KitItem_serviceId_fkey" FOREIGN KEY ("serviceId") REFERENCES "DecorationService" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "KitItem_kitId_idx" ON "KitItem"("kitId");`);
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "CatalogPhoto" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "productId" TEXT,
+      "rentalModelId" TEXT,
+      "kitId" TEXT,
+      "sortOrder" INTEGER NOT NULL DEFAULT 0,
+      "caption" TEXT,
+      "dataUrl" TEXT NOT NULL,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "CatalogPhoto_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+      CONSTRAINT "CatalogPhoto_rentalModelId_fkey" FOREIGN KEY ("rentalModelId") REFERENCES "RentalModel" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+      CONSTRAINT "CatalogPhoto_kitId_fkey" FOREIGN KEY ("kitId") REFERENCES "Kit" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "CatalogPhoto_productId_sortOrder_idx" ON "CatalogPhoto"("productId", "sortOrder");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "CatalogPhoto_rentalModelId_sortOrder_idx" ON "CatalogPhoto"("rentalModelId", "sortOrder");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "CatalogPhoto_kitId_sortOrder_idx" ON "CatalogPhoto"("kitId", "sortOrder");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "CatalogPriceHistory" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "itemType" TEXT NOT NULL,
+      "itemId" TEXT NOT NULL,
+      "itemCode" TEXT NOT NULL,
+      "itemName" TEXT NOT NULL,
+      "previousPriceCents" INTEGER NOT NULL,
+      "newPriceCents" INTEGER NOT NULL,
+      "previousPromoCents" INTEGER,
+      "newPromoCents" INTEGER,
+      "reason" TEXT,
+      "actorUserId" TEXT,
+      "actorName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "CatalogPriceHistory_itemType_itemId_createdAt_idx" ON "CatalogPriceHistory"("itemType", "itemId", "createdAt");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "CatalogPriceHistory_createdAt_idx" ON "CatalogPriceHistory"("createdAt");`,
   );
 
   // Sincronizar catálogo de permissões

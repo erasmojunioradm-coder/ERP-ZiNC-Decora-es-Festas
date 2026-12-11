@@ -10,3 +10,4 @@
 - [ETAPA 3 — Empresa, Login, Recuperação de Senha, Perfis e Auditoria](docs/registro/03-empresa-auth-perfis.md)
 - [ETAPA 4 — Diagnóstico de Erros com "Copiar para a IA"](docs/registro/04-diagnostico.md)
 - [ETAPA 5 — Cadastros de Pessoas, Fornecedores, Equipe, Anexos e Importação](docs/registro/05-cadastros-pessoas.md)
+- [ETAPA 6 — Catálogo de Produtos, Acervo de Locação, Patrimônio QR, Kits e Serviços](docs/registro/06-catalogo-acervo-kits.md)
