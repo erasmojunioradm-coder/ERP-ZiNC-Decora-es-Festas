@@ -26,6 +26,7 @@ import {
   registerDiagnosticRoutes,
 } from './routes/diagnostics.js';
 import {registerEmployeeAndUserRoutes} from './routes/employees-users.js';
+import {registerFinanceRoutes} from './routes/finance.js';
 import {registerRolesAuditAndSettingsRoutes} from './routes/roles-audit.js';
 import {registerSupplierRoutes} from './routes/suppliers.js';
 
@@ -304,6 +305,7 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
   registerCatalogProductRoutes(app, db.prisma);
   registerCatalogRentalRoutes(app, db.prisma);
   registerCatalogKitsAndServicesRoutes(app, db.prisma);
+  registerFinanceRoutes(app, db.prisma);
 
   if (staticDir && fs.existsSync(staticDir)) {
     const resolvedStaticDir = path.resolve(staticDir);

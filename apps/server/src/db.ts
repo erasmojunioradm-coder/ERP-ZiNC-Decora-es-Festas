@@ -1,8 +1,14 @@
 import {PrismaClient} from '@prisma/client';
-import {ALL_PERMISSION_KEYS, INITIAL_ROLE_PRESETS, PERMISSION_CATALOG} from '@zinc/shared';
+import {
+  ALL_PERMISSION_KEYS,
+  INITIAL_COST_CENTERS,
+  INITIAL_FINANCE_CATEGORIES,
+  INITIAL_ROLE_PRESETS,
+  PERMISSION_CATALOG,
+} from '@zinc/shared';
 import {ensureDataPaths, type DataPaths} from './paths.js';
 
-export const CURRENT_SCHEMA_VERSION = '0005_etapa6_catalog_rentals_kits_services';
+export const CURRENT_SCHEMA_VERSION = '0006_etapa7_finance_base';
 
 export interface DatabaseContext {
   prisma: PrismaClient;
@@ -20,6 +26,7 @@ const INITIAL_SEQUENCES = [
   {id: 'MODELO_LOCACAO', prefix: 'MOD-', nextNumber: 1, padding: 4},
   {id: 'SERVICO', prefix: 'SRV-', nextNumber: 1, padding: 4},
   {id: 'KIT', prefix: 'KIT-', nextNumber: 1, padding: 4},
+  {id: 'FINANCEIRO', prefix: 'FIN-', nextNumber: 1, padding: 6},
 ];
 
 const INITIAL_SETTINGS = [
@@ -815,6 +822,195 @@ export async function initializeDatabase(customDataDir?: string): Promise<Databa
     `CREATE INDEX IF NOT EXISTS "CatalogPriceHistory_createdAt_idx" ON "CatalogPriceHistory"("createdAt");`,
   );
 
+  // Tabelas ETAPA 7: Financeiro Base (Centros de Custo, Plano de Contas, Contas, Lançamentos, Parcelas, Baixas e Movimentações)
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "FinanceCostCenter" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "code" TEXT NOT NULL UNIQUE,
+      "name" TEXT NOT NULL,
+      "description" TEXT,
+      "active" BOOLEAN NOT NULL DEFAULT true,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FinanceCostCenter_active_name_idx" ON "FinanceCostCenter"("active", "name");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "FinanceCategory" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "code" TEXT NOT NULL UNIQUE,
+      "name" TEXT NOT NULL,
+      "type" TEXT NOT NULL DEFAULT 'EXPENSE',
+      "parentId" TEXT,
+      "description" TEXT,
+      "active" BOOLEAN NOT NULL DEFAULT true,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "FinanceCategory_parentId_fkey" FOREIGN KEY ("parentId") REFERENCES "FinanceCategory" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FinanceCategory_type_active_idx" ON "FinanceCategory"("type", "active");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "FinanceAccount" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "name" TEXT NOT NULL,
+      "accountType" TEXT NOT NULL DEFAULT 'BANK',
+      "bankName" TEXT,
+      "agency" TEXT,
+      "accountNumber" TEXT,
+      "pixKey" TEXT,
+      "initialBalanceCents" INTEGER NOT NULL DEFAULT 0,
+      "balanceCents" INTEGER NOT NULL DEFAULT 0,
+      "openingBalanceDate" TEXT,
+      "notes" TEXT,
+      "isDefault" BOOLEAN NOT NULL DEFAULT false,
+      "active" BOOLEAN NOT NULL DEFAULT true,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FinanceAccount_active_accountType_idx" ON "FinanceAccount"("active", "accountType");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "FinanceEntry" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "code" TEXT NOT NULL UNIQUE,
+      "kind" TEXT NOT NULL,
+      "origin" TEXT NOT NULL DEFAULT 'MANUAL',
+      "originRefId" TEXT,
+      "description" TEXT NOT NULL,
+      "categoryId" TEXT,
+      "costCenterId" TEXT,
+      "customerId" TEXT,
+      "supplierId" TEXT,
+      "paymentMethod" TEXT NOT NULL DEFAULT 'PIX',
+      "totalCents" INTEGER NOT NULL DEFAULT 0,
+      "installmentCount" INTEGER NOT NULL DEFAULT 1,
+      "recurrence" TEXT NOT NULL DEFAULT 'MONTHLY',
+      "issueDate" TEXT NOT NULL,
+      "firstDueDate" TEXT NOT NULL,
+      "lateFeeBps" INTEGER NOT NULL DEFAULT 200,
+      "interestRateBpsMonthly" INTEGER NOT NULL DEFAULT 100,
+      "notes" TEXT,
+      "cancelledAt" DATETIME,
+      "createdByUserId" TEXT,
+      "createdByName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "FinanceEntry_categoryId_fkey" FOREIGN KEY ("categoryId") REFERENCES "FinanceCategory" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "FinanceEntry_costCenterId_fkey" FOREIGN KEY ("costCenterId") REFERENCES "FinanceCostCenter" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "FinanceEntry_customerId_fkey" FOREIGN KEY ("customerId") REFERENCES "Customer" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "FinanceEntry_supplierId_fkey" FOREIGN KEY ("supplierId") REFERENCES "Supplier" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FinanceEntry_kind_origin_createdAt_idx" ON "FinanceEntry"("kind", "origin", "createdAt");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FinanceEntry_customerId_idx" ON "FinanceEntry"("customerId");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FinanceEntry_supplierId_idx" ON "FinanceEntry"("supplierId");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "FinanceInstallment" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "entryId" TEXT NOT NULL,
+      "installmentNumber" INTEGER NOT NULL,
+      "totalInstallments" INTEGER NOT NULL,
+      "dueDate" TEXT NOT NULL,
+      "amountCents" INTEGER NOT NULL DEFAULT 0,
+      "paidCents" INTEGER NOT NULL DEFAULT 0,
+      "status" TEXT NOT NULL DEFAULT 'OPEN',
+      "settledAt" DATETIME,
+      "notes" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "FinanceInstallment_entryId_fkey" FOREIGN KEY ("entryId") REFERENCES "FinanceEntry" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FinanceInstallment_entryId_installmentNumber_idx" ON "FinanceInstallment"("entryId", "installmentNumber");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FinanceInstallment_status_dueDate_idx" ON "FinanceInstallment"("status", "dueDate");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "FinanceSettlement" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "installmentId" TEXT NOT NULL,
+      "accountId" TEXT NOT NULL,
+      "paymentMethod" TEXT NOT NULL,
+      "settledDate" TEXT NOT NULL,
+      "principalCents" INTEGER NOT NULL DEFAULT 0,
+      "interestCents" INTEGER NOT NULL DEFAULT 0,
+      "lateFeeCents" INTEGER NOT NULL DEFAULT 0,
+      "discountCents" INTEGER NOT NULL DEFAULT 0,
+      "totalCents" INTEGER NOT NULL DEFAULT 0,
+      "notes" TEXT,
+      "reversedAt" DATETIME,
+      "reversalReason" TEXT,
+      "reversedByUserId" TEXT,
+      "reversedByName" TEXT,
+      "actorUserId" TEXT,
+      "actorName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "FinanceSettlement_installmentId_fkey" FOREIGN KEY ("installmentId") REFERENCES "FinanceInstallment" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+      CONSTRAINT "FinanceSettlement_accountId_fkey" FOREIGN KEY ("accountId") REFERENCES "FinanceAccount" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FinanceSettlement_installmentId_createdAt_idx" ON "FinanceSettlement"("installmentId", "createdAt");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FinanceSettlement_accountId_settledDate_idx" ON "FinanceSettlement"("accountId", "settledDate");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "FinanceCashMovement" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "accountId" TEXT NOT NULL,
+      "movementType" TEXT NOT NULL,
+      "direction" TEXT NOT NULL,
+      "amountCents" INTEGER NOT NULL DEFAULT 0,
+      "movementDate" TEXT NOT NULL,
+      "description" TEXT NOT NULL,
+      "paymentMethod" TEXT,
+      "categoryId" TEXT,
+      "costCenterId" TEXT,
+      "settlementId" TEXT,
+      "transferGroupId" TEXT,
+      "counterpartAccountId" TEXT,
+      "isReversed" BOOLEAN NOT NULL DEFAULT false,
+      "actorUserId" TEXT,
+      "actorName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "FinanceCashMovement_accountId_fkey" FOREIGN KEY ("accountId") REFERENCES "FinanceAccount" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+      CONSTRAINT "FinanceCashMovement_categoryId_fkey" FOREIGN KEY ("categoryId") REFERENCES "FinanceCategory" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "FinanceCashMovement_costCenterId_fkey" FOREIGN KEY ("costCenterId") REFERENCES "FinanceCostCenter" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "FinanceCashMovement_settlementId_fkey" FOREIGN KEY ("settlementId") REFERENCES "FinanceSettlement" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FinanceCashMovement_accountId_movementDate_idx" ON "FinanceCashMovement"("accountId", "movementDate");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FinanceCashMovement_movementDate_direction_idx" ON "FinanceCashMovement"("movementDate", "direction");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FinanceCashMovement_transferGroupId_idx" ON "FinanceCashMovement"("transferGroupId");`,
+  );
+
   // Sincronizar catálogo de permissões
   for (const perm of PERMISSION_CATALOG) {
     await prisma.permission.upsert({
@@ -898,6 +1094,35 @@ export async function initializeDatabase(customDataDir?: string): Promise<Databa
       where: {key: setting.key},
       update: {},
       create: setting,
+    });
+  }
+
+  // Centros de custo estruturais iniciais (sem saldos ou movimentações fictícias)
+  for (const cc of INITIAL_COST_CENTERS) {
+    await prisma.financeCostCenter.upsert({
+      where: {code: cc.code},
+      update: {},
+      create: {
+        code: cc.code,
+        name: cc.name,
+        description: cc.description,
+        active: true,
+      },
+    });
+  }
+
+  // Plano de contas simples inicial (estrutural)
+  for (const cat of INITIAL_FINANCE_CATEGORIES) {
+    await prisma.financeCategory.upsert({
+      where: {code: cat.code},
+      update: {},
+      create: {
+        code: cat.code,
+        name: cat.name,
+        type: cat.type,
+        description: cat.description,
+        active: true,
+      },
     });
   }
 

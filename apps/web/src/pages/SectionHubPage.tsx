@@ -27,6 +27,8 @@ import {ProductsCatalogPage} from './catalog/ProductsCatalogPage.js';
 import {RentalCatalogPage} from './catalog/RentalCatalogPage.js';
 import {ServicesCatalogPage} from './catalog/ServicesCatalogPage.js';
 import {VisualCatalogPage} from './catalog/VisualCatalogPage.js';
+import {ContasFluxoPage} from './finance/ContasFluxoPage.js';
+import {ContasReceberPagarPage} from './finance/ContasReceberPagarPage.js';
 
 export interface SectionHubProps {
   groupId: MenuGroupId;
@@ -113,6 +115,10 @@ export function SectionHubPage({
         return <ServicesCatalogPage />;
       case 'catalogo-visual':
         return <VisualCatalogPage />;
+      case 'financeiro-fluxo':
+        return <ContasFluxoPage />;
+      case 'contas-receber-pagar':
+        return <ContasReceberPagarPage />;
       case 'painel-dono':
         return <PainelIndicadoresPage />;
       case 'dados-empresa':

@@ -1,8 +1,8 @@
 # Pacote Vivo — ERP ZiNC Decorações & Festas
 
 - **Versão atual:** `0.1.0`
-- **Etapa concluída:** ETAPA 6 — Catálogo de produtos de venda, acervo de locação com patrimônio QR, kits e serviços
-- **Versão do esquema do banco:** `0005_etapa6_catalog_rentals_kits_services` (SQLite WAL)
+- **Etapa concluída:** ETAPA 7 — Financeiro base (Contas e Fluxo, Receber/Pagar, Despesa avulsa, Juros/Multa, Baixa parcial, Estorno, Comprovantes, Transferências e Saldos iniciais)
+- **Versão do esquema do banco:** `0006_etapa7_finance_base` (SQLite WAL)
 - **Porta padrão do servidor:** `4320` (`ZINC_PORT`)
 - **Pasta de dados isolada:** `ZINC_DATA_DIR` (padrão `AppData\ZINC-Decoracoes` no Windows e `~/.local/share/ZINC-Decoracoes` no Linux)
 
@@ -16,4 +16,6 @@
 | 4 | Diagnóstico de erros (`requestId`, log rotativo sanitizado, `ErrorBoundary`, captura global Web/Desktop, "Copiar erro para a IA", `diagnostics:view` e painel de diagnóstico) | Concluído |
 | 5 | Clientes PF/PJ com validação e duplicidade na mesma empresa, histórico base, Fornecedores, Equipe/Montadores e comissões diferenciadas, Anexos genéricos (foto/PDF), Assistente de importação CSV/Excel e busca rápida no Caixa PDV | Concluído |
 | 6 | Produtos de venda (variações, múltiplos barcodes, promoções), Acervo de locação (unidades patrimoniais sequenciais com QR Code, manutenção e preços por cliente), Serviços da loja, Kits Pegue e Monte com checagem por data, Catálogo Visual, reajuste em massa, histórico de preços e etiquetas PDF 100% offline | Concluído |
-| 7–20 | Próximas etapas do sistema | Pendente |
+| 7 | Financeiro base: plano de contas simples, centros de custo, contas bancárias/gavetas PDV/carteiras, transferências internas, implantação de saldos iniciais (contas + títulos + importação CSV/XLSX), contas a receber/pagar com rateio exato em centavos, despesa avulsa, multa e juros por atraso, baixa parcial/total, estorno auditado, comprovantes anexados e fluxo de caixa com gráficos 2D semanal/mensal/anual | Concluído |
+| 8–20 | Próximas etapas do sistema | Pendente |
+

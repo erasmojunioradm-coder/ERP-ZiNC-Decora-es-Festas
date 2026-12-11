@@ -5,4 +5,6 @@
 - **Modelos principais (`schema.prisma`):**
   - `SystemMeta`: metadados técnicos e versão do esquema (`schemaVersion`).
   - `Company`: registro único da empresa (`id = "zinc-loja-unica"`), sem suporte a múltiplas empresas.
+  - `FinanceCostCenter`, `FinanceCategory`, `FinanceAccount`, `FinanceEntry`, `FinanceInstallment`, `FinanceSettlement`, `FinanceCashMovement`: todo o fluxo financeiro, contas bancárias, gavetas do PDV, transferências internas e parcelas pertencem exclusivamente à empresa única ZiNC Decorações & Festas (sem qualquer coluna ou filtro de empresa externa).
 - **Verificação automática:** O script `scripts/check-isolation.mjs` e o workflow `ci.yml` impedem a entrada de termos multiempresa (`companySwitcher`, `tenantSelector`, `tenant_id`) e de termos de buffet gastronômico.
+

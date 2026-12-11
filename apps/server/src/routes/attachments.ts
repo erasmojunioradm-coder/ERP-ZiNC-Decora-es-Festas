@@ -15,6 +15,8 @@ const ALLOWED_ENTITY_TYPES = new Set([
   'EMPLOYEE',
   'PAYMENT',
   'EXPENSE',
+  'FINANCE_ENTRY',
+  'FINANCE_INSTALLMENT',
   'CONTRACT',
   'RENTAL',
   'ORDER',
@@ -109,8 +111,26 @@ const ENTITY_PERMISSION_MAP: Record<
     writeAny: ['staff:edit', 'admin:employees'],
     label: 'equipe',
   },
-  PAYMENT: {readAny: ['finance:view'], writeAny: ['finance:edit'], label: 'financeiro'},
-  EXPENSE: {readAny: ['finance:view'], writeAny: ['finance:edit'], label: 'despesas'},
+  PAYMENT: {
+    readAny: ['finance:view'],
+    writeAny: ['finance:settle', 'finance:edit'],
+    label: 'financeiro',
+  },
+  EXPENSE: {
+    readAny: ['finance:view'],
+    writeAny: ['finance:settle', 'finance:edit'],
+    label: 'despesas',
+  },
+  FINANCE_ENTRY: {
+    readAny: ['finance:view'],
+    writeAny: ['finance:settle'],
+    label: 'lançamentos financeiros',
+  },
+  FINANCE_INSTALLMENT: {
+    readAny: ['finance:view'],
+    writeAny: ['finance:settle'],
+    label: 'parcelas e títulos financeiros',
+  },
   CONTRACT: {
     readAny: ['contracts:view'],
     writeAny: ['contracts:edit', 'contracts:create'],

@@ -4,7 +4,9 @@ import {
   AppError,
   applyPercentAdjustmentCents,
   buildRentalQrPayload,
+  calculateLateChargesCents,
   calculateMarginBpsFromPrices,
+  calculateOverdueDays,
   calculateServiceEstimateCents,
   calculateSuggestedRentalPriceCents,
   calculateSuggestedSalePriceCents,
@@ -22,10 +24,14 @@ import {
   formatPhoneBR,
   formatRentalAssetCode,
   generateCsvText,
+  generateInstallmentDueDates,
+  generateInstallmentSchedule,
   generateLabelsPdfBytes,
   generateQrMatrix,
   generateXlsxBytes,
   getEffectiveProductPriceCents,
+  INITIAL_COST_CENTERS,
+  INITIAL_FINANCE_CATEGORIES,
   isValidCNPJ,
   isValidCPF,
   isValidCpfOrCnpj,
@@ -325,3 +331,80 @@ describe('@zinc/shared - ETAPA 6 catálogo, locação, serviços, código de bar
     expect(pdf.length).toBeGreaterThan(600);
   });
 });
+
+describe('@zinc/shared - ETAPA 7 financeiro base (parcelas exatas, recorrências, juros e multa)', () => {
+  it('gera cronograma de parcelas com rateio exato em centavos e ajuste de fim de mês', () => {
+    const schedule = generateInstallmentSchedule({
+      totalCents: 10000,
+      count: 3,
+      firstDueDate: '2026-01-31',
+      recurrence: 'MONTHLY',
+    });
+
+    expect(schedule).toEqual([
+      {installmentNumber: 1, totalInstallments: 3, dueDate: '2026-01-31', amountCents: 3334},
+      {installmentNumber: 2, totalInstallments: 3, dueDate: '2026-02-28', amountCents: 3333},
+      {installmentNumber: 3, totalInstallments: 3, dueDate: '2026-03-31', amountCents: 3333},
+    ]);
+    expect(sumCents(schedule.map((s) => s.amountCents))).toBe(10000);
+
+    expect(generateInstallmentDueDates('2026-05-01', 3, 'BIWEEKLY')).toEqual([
+      '2026-05-01',
+      '2026-05-16',
+      '2026-05-31',
+    ]);
+    expect(generateInstallmentDueDates('2026-05-01', 3, 'WEEKLY')).toEqual([
+      '2026-05-01',
+      '2026-05-08',
+      '2026-05-15',
+    ]);
+  });
+
+  it('calcula dias em atraso, multa e juros proporcionais em centavos', () => {
+    expect(calculateOverdueDays('2026-06-10', '2026-06-10')).toBe(0);
+    expect(calculateOverdueDays('2026-06-10', '2026-06-20')).toBe(10);
+
+    const onTime = calculateLateChargesCents({
+      principalRemainingCents: 10000,
+      dueDate: '2026-06-15',
+      referenceDate: '2026-06-15',
+      lateFeeBps: 200,
+      interestRateBpsMonthly: 300,
+    });
+    expect(onTime).toEqual({
+      overdueDays: 0,
+      principalRemainingCents: 10000,
+      lateFeeCents: 0,
+      interestCents: 0,
+      totalDueCents: 10000,
+    });
+
+    // R$ 100,00 com 10 dias de atraso, multa 2% (200 bps = R$ 2,00) + juros 3%/mês (300 bps * 10/30 = 1% = R$ 1,00)
+    const overdue = calculateLateChargesCents({
+      principalRemainingCents: 10000,
+      dueDate: '2026-06-10',
+      referenceDate: '2026-06-20',
+      lateFeeBps: 200,
+      interestRateBpsMonthly: 300,
+    });
+    expect(overdue).toEqual({
+      overdueDays: 10,
+      principalRemainingCents: 10000,
+      lateFeeCents: 200,
+      interestCents: 100,
+      totalDueCents: 10300,
+    });
+  });
+
+  it('possui centros de custo e plano de contas estruturais iniciais', () => {
+    expect(INITIAL_COST_CENTERS.map((c) => c.name)).toEqual([
+      'Vendas Loja',
+      'Locações',
+      'Encomendas',
+      'Despesas Administrativas',
+    ]);
+    expect(INITIAL_FINANCE_CATEGORIES.some((c) => c.type === 'REVENUE')).toBe(true);
+    expect(INITIAL_FINANCE_CATEGORIES.some((c) => c.type === 'EXPENSE')).toBe(true);
+  });
+});
+
