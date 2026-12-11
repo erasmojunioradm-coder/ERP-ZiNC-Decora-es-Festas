@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "ERP ZiNC Decorações & Festas (PDV, Vendas, Locação e Encomendas)",
   "author": "ZiNC Decorações & Festas <suporte@zincdecoracoes.local>",
+  "homepage": "https://zincdecoracoes.local",
   "private": true,
   "type": "module",
   "main": "dist/main.js",
