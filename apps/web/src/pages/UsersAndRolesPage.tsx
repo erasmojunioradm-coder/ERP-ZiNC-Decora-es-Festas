@@ -192,6 +192,7 @@ export function UsersAndRolesPage() {
   const refreshAll = async () => {
     await Promise.all([
       queryClient.invalidateQueries({queryKey: ['admin-employees']}),
+      queryClient.invalidateQueries({queryKey: ['staff-employees']}),
       queryClient.invalidateQueries({queryKey: ['admin-users']}),
       queryClient.invalidateQueries({queryKey: ['admin-roles']}),
       queryClient.invalidateQueries({queryKey: ['admin-audit']}),

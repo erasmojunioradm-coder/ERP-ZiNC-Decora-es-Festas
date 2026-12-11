@@ -11,11 +11,15 @@ import {
 import {useAuth} from '../context/AuthContext.js';
 import {recordUserAction} from '../diagnostics/diagnostics-store.js';
 import {CompanyProfilePage} from './CompanyProfilePage.js';
+import {CustomersPage} from './CustomersPage.js';
 import {DesignSystemPage} from './DesignSystemPage.js';
 import {HomePage} from './HomePage.js';
 import {ModuleLandingPage} from './ModuleLandingPage.js';
 import {OndeFicaPage} from './OndeFicaPage.js';
 import {PainelIndicadoresPage} from './PainelIndicadoresPage.js';
+import {PosQuickCustomerPreviewPage} from './PosQuickCustomerPreviewPage.js';
+import {StaffAndSellersPage} from './StaffAndSellersPage.js';
+import {SuppliersPage} from './SuppliersPage.js';
 import {SystemConfigPage, type SystemStatusPayload} from './SystemConfigPage.js';
 import {UsersAndRolesPage} from './UsersAndRolesPage.js';
 
@@ -86,6 +90,14 @@ export function SectionHubPage({
         );
       case 'onde-fica':
         return <OndeFicaPage />;
+      case 'pdv-caixa':
+        return <PosQuickCustomerPreviewPage />;
+      case 'clientes':
+        return <CustomersPage />;
+      case 'fornecedores':
+        return <SuppliersPage />;
+      case 'equipe-comissoes':
+        return <StaffAndSellersPage />;
       case 'painel-dono':
         return <PainelIndicadoresPage />;
       case 'dados-empresa':

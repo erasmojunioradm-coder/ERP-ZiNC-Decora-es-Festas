@@ -51,8 +51,8 @@ export function LogoUploaderCropper({
     setCropError(null);
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setCropError('Selecione um arquivo de imagem (PNG, JPG ou WebP).');
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      setCropError('Selecione uma imagem PNG, JPG ou WebP.');
       return;
     }
     const reader = new FileReader();
@@ -85,7 +85,7 @@ export function LogoUploaderCropper({
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/svg+xml"
+            accept="image/png,image/jpeg,image/webp"
             onChange={handleFileSelected}
             className="hidden"
           />

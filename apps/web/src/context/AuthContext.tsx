@@ -22,11 +22,13 @@ interface SetupStatusResponse {
   needsSetup: boolean;
   hasCompany: boolean;
   hasOwner: boolean;
+  isDevPreview?: boolean;
 }
 
 interface AuthContextValue {
   isLoading: boolean;
   needsSetup: boolean;
+  isDevPreview: boolean;
   user: AuthUser | null;
   hasPermission: (permissionKey: string) => boolean;
   applySession: (user: AuthUser, sessionToken?: string) => void;
@@ -41,6 +43,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({children}: {children: ReactNode}) {
   const [isLoading, setIsLoading] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
+  const [isDevPreview, setIsDevPreview] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
 
   const refreshSession = useCallback(async () => {
@@ -50,6 +53,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
         cache: 'no-store',
       });
       setNeedsSetup(setup.needsSetup);
+      setIsDevPreview(Boolean(setup.isDevPreview));
       if (setup.needsSetup) {
         setUser(null);
         setMemorySessionToken(null);
@@ -117,6 +121,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
       value={{
         isLoading,
         needsSetup,
+        isDevPreview,
         user,
         hasPermission,
         applySession,

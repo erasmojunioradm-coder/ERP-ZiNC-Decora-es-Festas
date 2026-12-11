@@ -39,6 +39,7 @@
     "eslint": "^10.16.0",
     "express": "^4.21.2",
     "fastify": "^5.12.8",
+    "fflate": "^0.8.4",
     "globals": "^17.15.0",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",

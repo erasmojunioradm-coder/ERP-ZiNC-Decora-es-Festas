@@ -209,16 +209,26 @@ function stopEmbeddedServer(): void {
   }
 }
 
-function normalizeClientUrl(address: string): string {
+let allowedNavigationOrigin: string | null = null;
+
+function normalizeClientUrl(address: string): string | null {
   const cleaned = address.trim().replace(/\/+$/, '');
-  if (/^https?:\/\//i.test(cleaned)) {
-    return cleaned;
+  if (!cleaned) return null;
+  const candidate = /^https?:\/\//i.test(cleaned) ? cleaned : `http://${cleaned}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return null;
   }
-  return `http://${cleaned}`;
 }
 
 async function openModeChooser(): Promise<void> {
   if (!mainWindow) return;
+  allowedNavigationOrigin = null;
   await mainWindow.loadFile(resolveModeChooserPath());
 }
 
@@ -230,6 +240,7 @@ async function launchActiveMode(): Promise<void> {
     try {
       const health = await startEmbeddedServer(cfg.port);
       const url = `http://127.0.0.1:${cfg.port}/?firstSetup=${health.hasCompany ? '0' : '1'}`;
+      allowedNavigationOrigin = new URL(url).origin;
       await mainWindow.loadURL(url);
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Erro desconhecido';
@@ -241,8 +252,13 @@ async function launchActiveMode(): Promise<void> {
 
   if (cfg.mode === 'client') {
     const targetUrl = normalizeClientUrl(cfg.serverAddress);
+    if (!targetUrl) {
+      await openModeChooser();
+      return;
+    }
     try {
       await checkServerHealth(targetUrl);
+      allowedNavigationOrigin = new URL(targetUrl).origin;
       await mainWindow.loadURL(targetUrl);
     } catch {
       const choice = await dialog.showMessageBox({
@@ -299,6 +315,7 @@ function registerIpcHandlers(): void {
       saveConfig(next);
       const health = await startEmbeddedServer(next.port);
       const url = `http://127.0.0.1:${next.port}/?firstSetup=${health.hasCompany ? '0' : '1'}`;
+      allowedNavigationOrigin = new URL(url).origin;
       if (mainWindow) {
         await mainWindow.loadURL(url);
       }
@@ -315,6 +332,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle('zinc:test-client-connection', async (_event, address: unknown) => {
     const raw = typeof address === 'string' ? address : '';
     const targetUrl = normalizeClientUrl(raw);
+    if (!targetUrl) {
+      return {ok: false, message: 'Endereço inválido. Use apenas http:// ou https:// com host válido.'};
+    }
     try {
       const health = await checkServerHealth(targetUrl);
       if (health.service !== 'zinc-server') {
@@ -341,15 +361,16 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('zinc:set-client-mode', async (_event, address: unknown) => {
     const raw = typeof address === 'string' ? address.trim() : '';
-    if (!raw) {
-      return {ok: false, error: 'Informe o endereço IP:porta do servidor.'};
-    }
     const targetUrl = normalizeClientUrl(raw);
+    if (!targetUrl) {
+      return {ok: false, error: 'Informe um endereço IP:porta ou http(s):// válido.'};
+    }
     try {
       await checkServerHealth(targetUrl);
       stopEmbeddedServer();
       const current = readConfig();
       saveConfig({...current, mode: 'client', serverAddress: raw});
+      allowedNavigationOrigin = new URL(targetUrl).origin;
       if (mainWindow) {
         await mainWindow.loadURL(targetUrl);
       }
@@ -408,6 +429,24 @@ async function createWindow(): Promise<void> {
       nodeIntegration: false,
       sandbox: false,
     },
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
+
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    try {
+      const parsed = new URL(targetUrl);
+      const isAllowedOrigin = allowedNavigationOrigin !== null && parsed.origin === allowedNavigationOrigin;
+      const isChooserFile =
+        parsed.protocol === 'file:' &&
+        path.resolve(decodeURIComponent(parsed.pathname)) === path.resolve(resolveModeChooserPath());
+      if (!isAllowedOrigin && !isChooserFile) {
+        event.preventDefault();
+        appendDesktopLog('warn', 'blocked_navigation', `Navegação externa bloqueada: ${targetUrl}`);
+      }
+    } catch {
+      event.preventDefault();
+    }
   });
 
   mainWindow.webContents.on('render-process-gone', (_event, details) => {

@@ -26,6 +26,13 @@ declare module 'electron' {
     webContents: {
       send(channel: string, ...args: unknown[]): void;
       openDevTools(): void;
+      setWindowOpenHandler(
+        handler: (details: {url: string}) => {action: 'allow' | 'deny'},
+      ): void;
+      on(
+        event: 'will-navigate',
+        listener: (event: {preventDefault(): void}, url: string) => void,
+      ): void;
       on(event: string, listener: (...args: unknown[]) => void): void;
     };
   }

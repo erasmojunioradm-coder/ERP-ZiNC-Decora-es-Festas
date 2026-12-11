@@ -27,7 +27,11 @@ import {
 } from '../diagnostics/logger.js';
 
 const clientErrorSchema = z.object({
-  requestId: z.string().trim().max(120).optional(),
+  requestId: z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z0-9_-]{4,100}$/, 'requestId inválido.')
+    .optional(),
   source: z.enum(['web', 'desktop']).default('web'),
   severity: z.enum(['error', 'warn']).default('error'),
   code: z.string().trim().max(64).default('CLIENT_RUNTIME_ERROR'),
@@ -46,6 +50,10 @@ const resolveErrorSchema = z.object({
   resolved: z.boolean(),
 });
 
+const DIAGNOSTICS_WINDOW_MS = 60_000;
+const DIAGNOSTICS_ANON_LIMIT = 25;
+const DIAGNOSTICS_AUTH_LIMIT = 90;
+
 export function registerDiagnosticRoutes(
   app: FastifyInstance,
   prisma: PrismaClient,
@@ -53,8 +61,27 @@ export function registerDiagnosticRoutes(
   journalMode: string,
   port: number,
 ): void {
-  // Registrar erro ocorrido no navegador ou no Desktop Electron (com sanitização obrigatória)
+  const clientErrorIpBuckets = new Map<string, number[]>();
+
+  // Registrar erro ocorrido no navegador ou no Desktop Electron (com sanitização obrigatória e rate limit)
   app.post('/api/v1/diagnostics/client-errors', async (request, reply) => {
+    const actor = await resolveActorFromRequest(prisma, request).catch(() => null);
+    const nowMs = Date.now();
+    const bucketKey = actor ? `user:${actor.userId}` : `ip:${request.ip}`;
+    const limit = actor ? DIAGNOSTICS_AUTH_LIMIT : DIAGNOSTICS_ANON_LIMIT;
+    const recent = (clientErrorIpBuckets.get(bucketKey) ?? []).filter(
+      (ts) => nowMs - ts < DIAGNOSTICS_WINDOW_MS,
+    );
+    if (recent.length >= limit) {
+      throw new AppError({
+        code: ErrorCode.BUSINESS_RULE_ERROR,
+        message: 'Limite temporário de envio de eventos de diagnóstico atingido. Aguarde alguns instantes.',
+        statusCode: 429,
+      });
+    }
+    recent.push(nowMs);
+    clientErrorIpBuckets.set(bucketKey, recent);
+
     const parsed = clientErrorSchema.safeParse(request.body);
     if (!parsed.success) {
       throw new AppError({
@@ -63,14 +90,14 @@ export function registerDiagnosticRoutes(
       });
     }
 
-    const actor = await resolveActorFromRequest(prisma, request).catch(() => null);
     const data = parsed.data;
     const reqId = data.requestId || request.id;
 
     const cleanMessage = sanitizeDiagnosticText(data.message, 1500);
     const cleanStack = data.stack ? sanitizeDiagnosticText(data.stack, 4000) : null;
-    const cleanContext =
+    const rawContext =
       data.context !== undefined ? JSON.stringify(sanitizeDiagnosticData(data.context)) : null;
+    const cleanContext = rawContext && rawContext.length > 8000 ? rawContext.slice(0, 8000) : rawContext;
 
     const created = await prisma.diagnosticError.create({
       data: {

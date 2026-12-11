@@ -6,15 +6,23 @@ import {
   ERROR_CATALOG,
   ErrorCode,
   formatBRL,
+  formatBpsPercent,
   formatCNPJ,
   formatCPF,
   formatDateBR,
   formatDateTimeBR,
   formatDiagnosticReportMarkdown,
+  formatPhoneBR,
+  generateCsvText,
+  generateXlsxBytes,
   isValidCNPJ,
   isValidCPF,
   isValidCpfOrCnpj,
+  normalizePhoneDigits,
   parseBRLToCents,
+  parseCsvText,
+  parsePercentToBps,
+  parseXlsxBytes,
   sanitizeDiagnosticText,
   sanitizeRequestBodyForDiagnostic,
   splitInstallmentsCents,
@@ -184,3 +192,54 @@ describe('@zinc/shared - ETAPA 4 sanitização e formato do relatório de IA', (
     expect(report).not.toContain('529.982.247-25');
   });
 });
+
+describe('@zinc/shared - ETAPA 5 pessoas, comissões e planilhas Excel/CSV', () => {
+  it('formata telefones brasileiros e converte percentuais de comissão em pontos-base (bps)', () => {
+    expect(normalizePhoneDigits('(11) 99876-5432')).toBe('11998765432');
+    expect(formatPhoneBR('11998765432')).toBe('(11) 99876-5432');
+    expect(formatPhoneBR('1132145678')).toBe('(11) 3214-5678');
+
+    expect(parsePercentToBps('3,5')).toBe(350);
+    expect(parsePercentToBps('2.75%')).toBe(275);
+    expect(formatBpsPercent(350)).toBe('3,50%');
+    expect(formatBpsPercent(500)).toBe('5,00%');
+  });
+
+  it('gera e lê planilhas CSV (BOM + ponto-e-vírgula) e Excel .xlsx reais sem depender do DOM', () => {
+    const headers = ['Nome', 'Documento', 'Telefone', 'Observação'];
+    const rows = [
+      ['Maria Festas Ltda', '11.222.333/0001-81', '(11) 99999-1111', 'Cliente VIP; entrega manhã'],
+      ['João Silva', '529.982.247-25', '(11) 98888-2222', 'Preferência arcos orgânicos'],
+    ];
+
+    const csv = generateCsvText(headers, rows);
+    const parsedCsv = parseCsvText(csv);
+    expect(parsedCsv.headers).toEqual(headers);
+    expect(parsedCsv.rows).toHaveLength(2);
+    expect(parsedCsv.rows[0]!['Nome']).toBe('Maria Festas Ltda');
+    expect(parsedCsv.rows[0]!['Observação']).toBe('Cliente VIP; entrega manhã');
+
+    const xlsxBytes = generateXlsxBytes('Clientes ZiNC', headers, rows);
+    expect(xlsxBytes[0]).toBe(0x50); // 'P'
+    expect(xlsxBytes[1]).toBe(0x4b); // 'K'
+    const parsedXlsx = parseXlsxBytes(xlsxBytes);
+    expect(parsedXlsx.headers).toEqual(headers);
+    expect(parsedXlsx.rows).toHaveLength(2);
+    expect(parsedXlsx.rows[1]!['Nome']).toBe('João Silva');
+    expect(parsedXlsx.rows[1]!['Documento']).toBe('529.982.247-25');
+  });
+
+  it('neutraliza injeção de fórmulas em exportações CSV mantendo números negativos válidos', () => {
+    const csv = generateCsvText(
+      ['Nome', 'Observação', 'Saldo'],
+      [['=cmd|calc', '+2+3', '-150,00'], ['@SUM(1,2)', '-calc()', '-42']],
+    );
+    expect(csv).toContain("'=cmd|calc");
+    expect(csv).toContain("'+2+3");
+    expect(csv).toContain("'@SUM(1,2)");
+    expect(csv).toContain("'-calc()");
+    expect(csv).toContain(';-150,00');
+    expect(csv).toContain(';-42');
+  });
+});
+

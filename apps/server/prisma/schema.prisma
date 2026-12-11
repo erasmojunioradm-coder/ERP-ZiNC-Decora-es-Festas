@@ -54,16 +54,24 @@ model Company {
 }
 
 model Employee {
-  id        String   @id @default(uuid())
-  name      String
-  cpf       String?
-  phone     String?
-  email     String?
-  jobTitle  String?
-  notes     String?
-  active    Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id                  String   @id @default(uuid())
+  name                String
+  cpf                 String?
+  phone               String?
+  email               String?
+  jobTitle            String?
+  staffRole           String?  @default("ATENDENTE")
+  employmentType      String?  @default("CLT")
+  dailyRateCents      Int      @default(0)
+  availabilitySummary String?
+  isSeller            Boolean  @default(false)
+  commissionSaleBps   Int      @default(0)
+  commissionRentalBps Int      @default(0)
+  commissionOrderBps  Int      @default(0)
+  notes               String?
+  active              Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
   userAccount User?
 }
@@ -238,3 +246,129 @@ model DiagnosticError {
   @@index([resolved, createdAt])
   @@index([source, createdAt])
 }
+
+model Customer {
+  id                 String   @id @default(uuid())
+  personType         String   @default("PF")
+  name               String
+  tradeName          String?
+  document           String?
+  documentNormalized String?
+  rgIe               String?
+  birthDate          String?
+  origin             String?
+  tagsJson           String   @default("[]")
+  creditLimitCents   Int      @default(0)
+  status             String   @default("ACTIVE")
+  notes              String?
+  active             Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  emails    CustomerEmail[]
+  phones    CustomerPhone[]
+  addresses CustomerAddress[]
+
+  @@index([documentNormalized])
+  @@index([name])
+  @@index([status, active])
+}
+
+model CustomerEmail {
+  id         String  @id @default(uuid())
+  customerId String
+  email      String
+  label      String?
+  isPrimary  Boolean @default(false)
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+}
+
+model CustomerPhone {
+  id              String  @id @default(uuid())
+  customerId      String
+  phone           String
+  phoneNormalized String
+  label           String?
+  isWhatsapp      Boolean @default(false)
+  isPrimary       Boolean @default(false)
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+  @@index([phoneNormalized])
+}
+
+model CustomerAddress {
+  id             String  @id @default(uuid())
+  customerId     String
+  addressType    String  @default("ENTREGA_MONTAGEM")
+  zipCode        String?
+  street         String
+  number         String
+  complement     String?
+  neighborhood   String
+  city           String
+  state          String
+  referencePoint String?
+  isPrimary      Boolean @default(false)
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+}
+
+model Supplier {
+  id                 String   @id @default(uuid())
+  personType         String   @default("PJ")
+  name               String
+  tradeName          String?
+  document           String?
+  documentNormalized String?
+  stateRegistration  String?
+  contactName        String?
+  phone              String?
+  whatsapp           String?
+  email              String?
+  website            String?
+  zipCode            String?
+  street             String?
+  number             String?
+  complement         String?
+  neighborhood       String?
+  city               String?
+  state              String?
+  paymentTerms       String?
+  categoriesJson     String   @default("[]")
+  rating             Int      @default(5)
+  leadTimeDays       Int?
+  suppliedItemsText  String?
+  notes              String?
+  active             Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@index([documentNormalized])
+  @@index([name])
+}
+
+model Attachment {
+  id               String   @id @default(uuid())
+  entityType       String
+  entityId         String
+  category         String   @default("DOCUMENT")
+  fileName         String
+  mimeType         String
+  sizeBytes        Int
+  storageName      String
+  thumbnailDataUrl String?
+  notes            String?
+  uploadedByUserId String?
+  uploadedByName   String?
+  createdAt        DateTime @default(now())
+
+  @@index([entityType, entityId, createdAt])
+}
+

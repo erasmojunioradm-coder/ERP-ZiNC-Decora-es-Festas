@@ -19,6 +19,7 @@ export class ApiClientError extends Error {
   public readonly method?: string;
   public readonly path?: string;
   public readonly requestBody?: unknown;
+  public readonly details?: unknown;
 
   constructor(params: {
     code: string;
@@ -29,6 +30,7 @@ export class ApiClientError extends Error {
     method?: string;
     path?: string;
     requestBody?: unknown;
+    details?: unknown;
   }) {
     super(params.message);
     this.name = 'ApiClientError';
@@ -39,6 +41,7 @@ export class ApiClientError extends Error {
     this.method = params.method;
     this.path = params.path;
     this.requestBody = params.requestBody;
+    this.details = params.details;
   }
 }
 
@@ -111,8 +114,11 @@ export async function apiFetch<T>(
   }
 
   if (!response.ok) {
-    const errObj = (parsed as {error?: {code?: string; message?: string; requestId?: string}} | null)
-      ?.error;
+    const errObj = (
+      parsed as {
+        error?: {code?: string; message?: string; requestId?: string; details?: unknown};
+      } | null
+    )?.error;
     const code = errObj?.code ?? ErrorCode.INTERNAL_ERROR;
     const message =
       errObj?.message ?? `Erro na comunicação com o servidor (HTTP ${response.status}).`;
@@ -140,6 +146,7 @@ export async function apiFetch<T>(
       method,
       path,
       requestBody: options.body,
+      details: errObj?.details,
     });
   }
 
@@ -153,4 +160,20 @@ export async function apiFetch<T>(
   });
 
   return parsed as T;
+}
+
+export async function fetchAuthenticatedBlob(urlPath: string): Promise<Blob> {
+  const headers = new Headers();
+  headers.set('X-Requested-With', 'ZiNC-Web');
+  if (memorySessionToken) {
+    headers.set('Authorization', `Bearer ${memorySessionToken}`);
+  }
+  const resp = await fetch(urlPath, {
+    credentials: 'include',
+    headers,
+  });
+  if (!resp.ok) {
+    throw new Error(`Falha ao carregar arquivo (HTTP ${resp.status}).`);
+  }
+  return resp.blob();
 }

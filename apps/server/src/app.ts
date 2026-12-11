@@ -15,13 +15,16 @@ import {CURRENT_SCHEMA_VERSION, initializeDatabase, type DatabaseContext} from '
 import {appendServerLog} from './diagnostics/logger.js';
 import {resolveServerPort} from './paths.js';
 import {registerAuthRoutes} from './routes/auth.js';
+import {registerAttachmentRoutes} from './routes/attachments.js';
 import {registerCompanyRoutes} from './routes/company.js';
+import {registerCustomerRoutes} from './routes/customers.js';
 import {
   recordServerDiagnosticError,
   registerDiagnosticRoutes,
 } from './routes/diagnostics.js';
 import {registerEmployeeAndUserRoutes} from './routes/employees-users.js';
 import {registerRolesAuditAndSettingsRoutes} from './routes/roles-audit.js';
+import {registerSupplierRoutes} from './routes/suppliers.js';
 
 export interface ServerOptions {
   dataDir?: string;
@@ -49,19 +52,45 @@ const MIME_TYPES: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
 };
 
-function isAllowedCorsOrigin(origin: string | undefined): boolean {
-  if (!origin) return true; // Mesmo host, curl, inject ou Electron file://
-  if (origin === 'null' || origin.startsWith('file://')) return true;
+function getConfiguredAppHostname(): string | null {
+  const appUrl = process.env.APP_URL?.trim();
+  if (!appUrl) return null;
+  try {
+    return new URL(appUrl).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function getRequestHostname(requestHostHeader: string | string[] | undefined): string | null {
+  const raw = Array.isArray(requestHostHeader) ? requestHostHeader[0] : requestHostHeader;
+  if (!raw) return null;
+  const first = raw.split(',')[0]?.trim().toLowerCase() ?? '';
+  if (!first) return null;
+  return first.replace(/:\d+$/, '');
+}
+
+function isAllowedCorsOrigin(
+  origin: string | undefined,
+  requestHostHeader?: string | string[],
+): boolean {
+  if (!origin) return true; // Mesmo host, curl ou fastify.inject
+  if (origin === 'null') return false; // Bloqueia origem falsificável via <iframe sandbox>
+  if (origin.startsWith('file://')) return true; // Electron Desktop empacotado
   try {
     const parsed = new URL(origin);
     const host = parsed.hostname.toLowerCase();
+    const configuredHost = getConfiguredAppHostname();
+    const requestHost = getRequestHostname(requestHostHeader);
+
     if (
       host === 'localhost' ||
       host === '127.0.0.1' ||
       host.endsWith('.local') ||
-      host.endsWith('.run.app') ||
       host.startsWith('192.168.') ||
-      host.startsWith('10.')
+      host.startsWith('10.') ||
+      (configuredHost !== null && host === configuredHost) ||
+      (requestHost !== null && host === requestHost)
     ) {
       return true;
     }
@@ -81,7 +110,7 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
 
   const app = Fastify({
     logger: options.logger ?? false,
-    bodyLimit: 4 * 1024 * 1024, // Suportar logotipo com recorte
+    bodyLimit: 8 * 1024 * 1024, // Suportar logotipo e anexos (imagens/PDF até 5MB)
     trustProxy: true,
     genReqId: (req) => {
       const clientReqId = req.headers['x-request-id'];
@@ -95,20 +124,28 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
   await app.register(cookie);
 
   await app.register(cors, {
-    origin: (origin, callback) => {
-      if (isAllowedCorsOrigin(origin)) {
-        callback(null, true);
-      } else {
-        callback(new Error('Origem não autorizada pelo servidor da ZiNC.'), false);
-      }
+    delegator: (req, callback) => {
+      const originHeader = typeof req.headers?.origin === 'string' ? req.headers.origin : undefined;
+      const reqHost = req.headers?.['x-forwarded-host'] ?? req.headers?.host;
+      const allowed = isAllowedCorsOrigin(originHeader, reqHost);
+
+      callback(null, {
+        origin: allowed,
+        credentials: true,
+        allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Request-Id'],
+        exposedHeaders: ['X-Request-Id'],
+      });
     },
-    credentials: true,
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Request-Id'],
-    exposedHeaders: ['X-Request-Id'],
   });
 
   app.addHook('onSend', async (request, reply, payload) => {
     reply.header('X-Request-Id', request.id);
+    if (!reply.hasHeader('X-Content-Type-Options')) {
+      reply.header('X-Content-Type-Options', 'nosniff');
+    }
+    if (!reply.hasHeader('Referrer-Policy')) {
+      reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+    }
     return payload;
   });
 
@@ -252,12 +289,15 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
     });
   });
 
-  // Rotas de autenticação, primeiro acesso, empresa, funcionários, usuários, perfis, auditoria e diagnóstico
+  // Rotas de autenticação, primeiro acesso, empresa, pessoas, anexos, perfis, auditoria e diagnóstico
   registerAuthRoutes(app, db.prisma);
   registerCompanyRoutes(app, db.prisma);
   registerEmployeeAndUserRoutes(app, db.prisma);
   registerRolesAuditAndSettingsRoutes(app, db.prisma);
   registerDiagnosticRoutes(app, db.prisma, db.paths, db.journalMode, port);
+  registerCustomerRoutes(app, db.prisma);
+  registerSupplierRoutes(app, db.prisma);
+  registerAttachmentRoutes(app, db.prisma, db.paths);
 
   if (staticDir && fs.existsSync(staticDir)) {
     const resolvedStaticDir = path.resolve(staticDir);

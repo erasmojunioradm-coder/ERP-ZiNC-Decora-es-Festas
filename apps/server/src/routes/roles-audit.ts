@@ -3,7 +3,11 @@ import type {FastifyInstance} from 'fastify';
 import {ALL_PERMISSION_KEYS, AppError, ErrorCode, PERMISSION_CATALOG} from '@zinc/shared';
 import {z} from 'zod';
 import {writeAuditLog} from '../security/audit.js';
-import {requireAuth, requirePermission} from '../security/auth-middleware.js';
+import {
+  requireAuth,
+  requirePermission,
+  type AuthenticatedActor,
+} from '../security/auth-middleware.js';
 
 const roleSchema = z.object({
   name: z.string().trim().min(2, 'Informe o nome do perfil.'),
@@ -11,6 +15,67 @@ const roleSchema = z.object({
   isAdminAreaAllowed: z.boolean().default(false),
   permissionKeys: z.array(z.string()),
 });
+
+function ensureActorCanGrantRolePermissions(
+  actor: AuthenticatedActor,
+  isAdminAreaAllowed: boolean,
+  permissionKeys: string[],
+): void {
+  if (actor.isOwner) return;
+
+  if (isAdminAreaAllowed && !actor.isAdminAreaAllowed) {
+    throw new AppError({
+      code: ErrorCode.FORBIDDEN,
+      message: 'Você não pode habilitar acesso à área administrativa em um perfil.',
+      statusCode: 403,
+    });
+  }
+
+  for (const key of permissionKeys) {
+    if (key === 'admin:company_sensitive' || !actor.permissionSet.has(key)) {
+      throw new AppError({
+        code: ErrorCode.FORBIDDEN,
+        message: `Você não pode conceder a permissão "${key}" sem possuí-la.`,
+        statusCode: 403,
+      });
+    }
+  }
+}
+
+function validateSettingEntry(key: string, value: string): void {
+  if (key === 'auth.maxFailedAttempts') {
+    const num = Number(value);
+    if (!Number.isInteger(num) || num < 3 || num > 20) {
+      throw new AppError({
+        code: ErrorCode.VALIDATION_ERROR,
+        message: 'Tentativas antes de bloqueio devem ficar entre 3 e 20.',
+      });
+    }
+  } else if (key === 'auth.lockoutMinutes') {
+    const num = Number(value);
+    if (!Number.isInteger(num) || num < 1 || num > 240) {
+      throw new AppError({
+        code: ErrorCode.VALIDATION_ERROR,
+        message: 'Tempo de bloqueio deve ficar entre 1 e 240 minutos.',
+      });
+    }
+  } else if (key === 'auth.sessionHours') {
+    const num = Number(value);
+    if (!Number.isInteger(num) || num < 1 || num > 72) {
+      throw new AppError({
+        code: ErrorCode.VALIDATION_ERROR,
+        message: 'Duração da sessão deve ficar entre 1 e 72 horas.',
+      });
+    }
+  } else if (key === 'mail.configured') {
+    if (value !== 'true' && value !== 'false') {
+      throw new AppError({
+        code: ErrorCode.VALIDATION_ERROR,
+        message: 'mail.configured deve ser "true" ou "false".',
+      });
+    }
+  }
+}
 
 const settingsUpdateSchema = z.object({
   entries: z.array(
@@ -100,6 +165,12 @@ export function registerRolesAuditAndSettingsRoutes(
       const code = `${slug || 'PERFIL'}_${Date.now().toString(36).toUpperCase()}`;
 
       const actor = request.authUser!;
+      ensureActorCanGrantRolePermissions(
+        actor,
+        parsed.data.isAdminAreaAllowed,
+        parsed.data.permissionKeys,
+      );
+
       const created = await prisma.role.create({
         data: {
           code,
@@ -179,6 +250,12 @@ export function registerRolesAuditAndSettingsRoutes(
       }
 
       const actor = request.authUser!;
+      ensureActorCanGrantRolePermissions(
+        actor,
+        parsed.data.isAdminAreaAllowed,
+        parsed.data.permissionKeys,
+      );
+
       const updated = await prisma.$transaction(async (tx) => {
         await tx.rolePermission.deleteMany({where: {roleId: id}});
         return tx.role.update({
@@ -293,6 +370,10 @@ export function registerRolesAuditAndSettingsRoutes(
       }
 
       const actor = request.authUser!;
+      for (const entry of parsed.data.entries) {
+        validateSettingEntry(entry.key, entry.value);
+      }
+
       for (const entry of parsed.data.entries) {
         await prisma.setting.upsert({
           where: {key: entry.key},

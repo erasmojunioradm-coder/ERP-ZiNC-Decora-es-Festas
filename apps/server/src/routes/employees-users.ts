@@ -27,6 +27,25 @@ const employeeSchema = z.object({
   phone: z.string().trim().optional().nullable(),
   email: z.string().trim().email('E-mail inválido.').optional().nullable().or(z.literal('')),
   jobTitle: z.string().trim().optional().nullable(),
+  staffRole: z
+    .enum([
+      'DECORADOR',
+      'MONTADOR_PAINEL_ARCO',
+      'MOTORISTA_ENTREGADOR',
+      'CONFERENTE_ACERVO',
+      'ATENDENTE',
+      'CAIXA',
+      'ADMINISTRATIVO',
+    ])
+    .optional()
+    .nullable(),
+  employmentType: z.enum(['CLT', 'MEI', 'DIARISTA']).optional().nullable(),
+  dailyRateCents: z.number().int().min(0).optional().default(0),
+  availabilitySummary: z.string().trim().max(300).optional().nullable(),
+  isSeller: z.boolean().optional().default(false),
+  commissionSaleBps: z.number().int().min(0).max(10000).optional().default(0),
+  commissionRentalBps: z.number().int().min(0).max(10000).optional().default(0),
+  commissionOrderBps: z.number().int().min(0).max(10000).optional().default(0),
   notes: z.string().trim().optional().nullable(),
   active: z.boolean().optional(),
 });
@@ -88,11 +107,13 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
       if (
         !actor.isOwner &&
         !actor.permissionSet.has('admin:employees') &&
-        !actor.permissionSet.has('admin:users')
+        !actor.permissionSet.has('admin:users') &&
+        !actor.permissionSet.has('staff:view') &&
+        !actor.permissionSet.has('staff:edit')
       ) {
         throw new AppError({
           code: ErrorCode.FORBIDDEN,
-          message: 'Você não possui permissão para consultar funcionários.',
+          message: 'Você não possui permissão para consultar equipe e funcionários.',
           statusCode: 403,
         });
       }
@@ -111,8 +132,21 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
 
   app.post(
     '/api/v1/employees',
-    {preHandler: requirePermission(prisma, 'admin:employees')},
+    {preHandler: requireAuth(prisma)},
     async (request, reply) => {
+      const actor = request.authUser!;
+      if (
+        !actor.isOwner &&
+        !actor.permissionSet.has('admin:employees') &&
+        !actor.permissionSet.has('staff:edit')
+      ) {
+        throw new AppError({
+          code: ErrorCode.FORBIDDEN,
+          message: 'Você não possui permissão para cadastrar equipe ou funcionários.',
+          statusCode: 403,
+        });
+      }
+
       const parsed = employeeSchema.safeParse(request.body);
       if (!parsed.success) {
         throw new AppError({
@@ -133,7 +167,6 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
         normalizedCpf = formatCpfOrCnpj(stripDocument(data.cpf));
       }
 
-      const actor = request.authUser!;
       const created = await prisma.employee.create({
         data: {
           name: data.name,
@@ -141,8 +174,21 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
           phone: data.phone || null,
           email: data.email || null,
           jobTitle: data.jobTitle || null,
+          staffRole: data.staffRole || 'ATENDENTE',
+          employmentType: data.employmentType || 'CLT',
+          dailyRateCents: data.dailyRateCents ?? 0,
+          availabilitySummary: data.availabilitySummary || null,
+          isSeller: Boolean(data.isSeller),
+          commissionSaleBps: data.commissionSaleBps ?? 0,
+          commissionRentalBps: data.commissionRentalBps ?? 0,
+          commissionOrderBps: data.commissionOrderBps ?? 0,
           notes: data.notes || null,
           active: true,
+        },
+        include: {
+          userAccount: {
+            select: {id: true, email: true, active: true, roleId: true},
+          },
         },
       });
 
@@ -153,7 +199,7 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
         action: 'EMPLOYEE_CREATED',
         entityType: 'Employee',
         entityId: created.id,
-        summary: `Funcionário "${created.name}" cadastrado (sem criação automática de login).`,
+        summary: `Membro da equipe "${created.name}" (${created.staffRole}) cadastrado (sem criação automática de login).`,
         after: created,
         ipAddress: request.ip,
         requestId: request.id,
@@ -165,8 +211,21 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
 
   app.put(
     '/api/v1/employees/:id',
-    {preHandler: requirePermission(prisma, 'admin:employees')},
+    {preHandler: requireAuth(prisma)},
     async (request, reply) => {
+      const actor = request.authUser!;
+      if (
+        !actor.isOwner &&
+        !actor.permissionSet.has('admin:employees') &&
+        !actor.permissionSet.has('staff:edit')
+      ) {
+        throw new AppError({
+          code: ErrorCode.FORBIDDEN,
+          message: 'Você não possui permissão para editar equipe ou funcionários.',
+          statusCode: 403,
+        });
+      }
+
       const {id} = request.params as {id: string};
       const parsed = employeeSchema.safeParse(request.body);
       if (!parsed.success) {
@@ -178,7 +237,7 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
 
       const before = await prisma.employee.findUnique({where: {id}});
       if (!before) {
-        throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Funcionário não encontrado.'});
+        throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Membro da equipe não encontrado.'});
       }
 
       const data = parsed.data;
@@ -201,12 +260,27 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
           phone: data.phone || null,
           email: data.email || null,
           jobTitle: data.jobTitle || null,
+          staffRole: data.staffRole ?? before.staffRole,
+          employmentType: data.employmentType ?? before.employmentType,
+          dailyRateCents: data.dailyRateCents ?? before.dailyRateCents,
+          availabilitySummary:
+            data.availabilitySummary !== undefined
+              ? data.availabilitySummary || null
+              : before.availabilitySummary,
+          isSeller: data.isSeller ?? before.isSeller,
+          commissionSaleBps: data.commissionSaleBps ?? before.commissionSaleBps,
+          commissionRentalBps: data.commissionRentalBps ?? before.commissionRentalBps,
+          commissionOrderBps: data.commissionOrderBps ?? before.commissionOrderBps,
           notes: data.notes || null,
           active: data.active ?? before.active,
         },
+        include: {
+          userAccount: {
+            select: {id: true, email: true, active: true, roleId: true},
+          },
+        },
       });
 
-      const actor = request.authUser!;
       await writeAuditLog(prisma, {
         actorUserId: actor.userId,
         actorName: actor.name,
@@ -214,7 +288,7 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
         action: 'EMPLOYEE_UPDATED',
         entityType: 'Employee',
         entityId: updated.id,
-        summary: `Ficha do funcionário "${updated.name}" atualizada.`,
+        summary: `Ficha de "${updated.name}" (${updated.staffRole}) atualizada.`,
         before,
         after: updated,
         ipAddress: request.ip,
@@ -227,12 +301,25 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
 
   app.delete(
     '/api/v1/employees/:id',
-    {preHandler: requirePermission(prisma, 'admin:employees')},
+    {preHandler: requireAuth(prisma)},
     async (request, reply) => {
+      const actor = request.authUser!;
+      if (
+        !actor.isOwner &&
+        !actor.permissionSet.has('admin:employees') &&
+        !actor.permissionSet.has('staff:edit')
+      ) {
+        throw new AppError({
+          code: ErrorCode.FORBIDDEN,
+          message: 'Você não possui permissão para inativar membros da equipe.',
+          statusCode: 403,
+        });
+      }
+
       const {id} = request.params as {id: string};
       const before = await prisma.employee.findUnique({where: {id}});
       if (!before) {
-        throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Funcionário não encontrado.'});
+        throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Membro da equipe não encontrado.'});
       }
 
       const updated = await prisma.employee.update({
@@ -240,7 +327,6 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
         data: {active: false},
       });
 
-      const actor = request.authUser!;
       await writeAuditLog(prisma, {
         actorUserId: actor.userId,
         actorName: actor.name,
@@ -248,7 +334,7 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
         action: 'EMPLOYEE_DEACTIVATED',
         entityType: 'Employee',
         entityId: updated.id,
-        summary: `Funcionário "${updated.name}" inativado (exclusão lógica).`,
+        summary: `Membro da equipe "${updated.name}" inativado (exclusão lógica).`,
         before,
         after: updated,
         ipAddress: request.ip,
@@ -499,6 +585,45 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
         });
       }
 
+      if (!actor.isOwner && target.id === actor.userId) {
+        if (role.id !== target.roleId || !data.active) {
+          throw new AppError({
+            code: ErrorCode.FORBIDDEN,
+            message: 'Você não pode alterar seu próprio perfil de acesso ou desativar sua própria conta.',
+            statusCode: 403,
+          });
+        }
+      }
+
+      const duplicateEmail = await prisma.user.findFirst({
+        where: {email: data.email, id: {not: id}},
+      });
+      if (duplicateEmail) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          message: 'Já existe outra conta de acesso cadastrada com este e-mail.',
+        });
+      }
+
+      if (data.employeeId) {
+        const emp = await prisma.employee.findUnique({
+          where: {id: data.employeeId},
+          include: {userAccount: true},
+        });
+        if (!emp) {
+          throw new AppError({
+            code: ErrorCode.NOT_FOUND,
+            message: 'Funcionário vinculado não encontrado.',
+          });
+        }
+        if (emp.userAccount && emp.userAccount.id !== id) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            message: 'Este funcionário já está vinculado a outra conta de acesso.',
+          });
+        }
+      }
+
       const updated = await prisma.user.update({
         where: {id},
         data: {
@@ -586,6 +711,27 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
       }
 
       const actor = request.authUser!;
+      if (!actor.isOwner) {
+        if (target.id === actor.userId) {
+          throw new AppError({
+            code: ErrorCode.FORBIDDEN,
+            message: 'Você não pode alterar suas próprias permissões individuais.',
+            statusCode: 403,
+          });
+        }
+        for (const ov of parsed.data.overrides) {
+          if (
+            ov.granted &&
+            (ov.permissionKey === 'admin:company_sensitive' || !actor.permissionSet.has(ov.permissionKey))
+          ) {
+            throw new AppError({
+              code: ErrorCode.FORBIDDEN,
+              message: `Você não pode conceder a permissão "${ov.permissionKey}" sem possuí-la.`,
+              statusCode: 403,
+            });
+          }
+        }
+      }
       await prisma.$transaction(async (tx) => {
         await tx.userPermissionOverride.deleteMany({where: {userId: id}});
         if (parsed.data.overrides.length > 0) {

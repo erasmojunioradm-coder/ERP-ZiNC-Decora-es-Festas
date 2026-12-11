@@ -16,7 +16,7 @@ import {verifySecret} from '../security/crypto.js';
 function validateLogoUrl(val: string | null | undefined): boolean {
   if (!val) return true;
   if (val.length > 1_500_000) return false;
-  return /^data:image\/(png|jpeg|jpg|webp|svg\+xml);base64,[a-zA-Z0-9+/=]+$/i.test(val);
+  return /^data:image\/(png|jpeg|jpg|webp);base64,[a-zA-Z0-9+/=]+$/i.test(val);
 }
 
 const companyUpdateSchema = z.object({
@@ -171,7 +171,7 @@ export function registerCompanyRoutes(app: FastifyInstance, prisma: PrismaClient
           email: data.email,
           website: data.website || null,
           instagram: data.instagram || null,
-          logoDataUrl: data.logoDataUrl ?? before?.logoDataUrl ?? null,
+          logoDataUrl: data.logoDataUrl !== undefined ? data.logoDataUrl : (before?.logoDataUrl ?? null),
           legalRepName: data.legalRepName,
           legalRepCpf: normalizedRepCpf,
           legalRepRole: data.legalRepRole,

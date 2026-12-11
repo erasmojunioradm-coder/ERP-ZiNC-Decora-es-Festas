@@ -1,3 +1,4 @@
+import {generateCsvText} from '@zinc/shared';
 import {ArrowDownUp, Columns3, Download, Search} from 'lucide-react';
 import {useMemo, useState, type ReactNode} from 'react';
 import {EmptyState} from './DisplayTiles.js';
@@ -125,23 +126,23 @@ export function DataTable<T>({
   };
 
   const handleExportCsv = () => {
-    const headers = visibleColumns.map((col) => `"${col.header.replace(/"/g, '""')}"`).join(';');
-    const lines = sorted.map((row) =>
-      visibleColumns
-        .map((col) => {
-          const val = col.accessor ? col.accessor(row) : (row as Record<string, unknown>)[col.key];
-          return `"${String(val ?? '').replace(/"/g, '""')}"`;
-        })
-        .join(';'),
+    const headers = visibleColumns.map((col) => col.header);
+    const rows = sorted.map((row) =>
+      visibleColumns.map((col) => {
+        const val = col.accessor ? col.accessor(row) : (row as Record<string, unknown>)[col.key];
+        return typeof val === 'number' || typeof val === 'string' ? val : String(val ?? '');
+      }),
     );
-    const csv = '\uFEFF' + [headers, ...lines].join('\n');
+    const csv = generateCsvText(headers, rows);
     const blob = new Blob([csv], {type: 'text/csv;charset=utf-8;'});
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
     link.download = exportFileName;
+    document.body.appendChild(link);
     link.click();
-    URL.revokeObjectURL(url);
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
   };
 
   if (loading) {

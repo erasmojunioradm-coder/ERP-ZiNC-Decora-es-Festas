@@ -2,7 +2,7 @@ import {PrismaClient} from '@prisma/client';
 import {ALL_PERMISSION_KEYS, INITIAL_ROLE_PRESETS, PERMISSION_CATALOG} from '@zinc/shared';
 import {ensureDataPaths, type DataPaths} from './paths.js';
 
-export const CURRENT_SCHEMA_VERSION = '0003_etapa4_diagnostics';
+export const CURRENT_SCHEMA_VERSION = '0004_etapa5_people_attachments';
 
 export interface DatabaseContext {
   prisma: PrismaClient;
@@ -118,12 +118,40 @@ export async function initializeDatabase(customDataDir?: string): Promise<Databa
       "phone" TEXT,
       "email" TEXT,
       "jobTitle" TEXT,
+      "staffRole" TEXT DEFAULT 'ATENDENTE',
+      "employmentType" TEXT DEFAULT 'CLT',
+      "dailyRateCents" INTEGER NOT NULL DEFAULT 0,
+      "availabilitySummary" TEXT,
+      "isSeller" BOOLEAN NOT NULL DEFAULT false,
+      "commissionSaleBps" INTEGER NOT NULL DEFAULT 0,
+      "commissionRentalBps" INTEGER NOT NULL DEFAULT 0,
+      "commissionOrderBps" INTEGER NOT NULL DEFAULT 0,
       "notes" TEXT,
       "active" BOOLEAN NOT NULL DEFAULT true,
       "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       "updatedAt" DATETIME NOT NULL
     );
   `);
+
+  const empCols = (await prisma.$queryRawUnsafe(`PRAGMA table_info("Employee");`)) as Array<{
+    name: string;
+  }>;
+  const empColNames = new Set(empCols.map((c) => c.name));
+  const missingEmployeeColumns: Array<[string, string]> = [
+    ['staffRole', `ALTER TABLE "Employee" ADD COLUMN "staffRole" TEXT DEFAULT 'ATENDENTE';`],
+    ['employmentType', `ALTER TABLE "Employee" ADD COLUMN "employmentType" TEXT DEFAULT 'CLT';`],
+    ['dailyRateCents', `ALTER TABLE "Employee" ADD COLUMN "dailyRateCents" INTEGER NOT NULL DEFAULT 0;`],
+    ['availabilitySummary', `ALTER TABLE "Employee" ADD COLUMN "availabilitySummary" TEXT;`],
+    ['isSeller', `ALTER TABLE "Employee" ADD COLUMN "isSeller" BOOLEAN NOT NULL DEFAULT false;`],
+    ['commissionSaleBps', `ALTER TABLE "Employee" ADD COLUMN "commissionSaleBps" INTEGER NOT NULL DEFAULT 0;`],
+    ['commissionRentalBps', `ALTER TABLE "Employee" ADD COLUMN "commissionRentalBps" INTEGER NOT NULL DEFAULT 0;`],
+    ['commissionOrderBps', `ALTER TABLE "Employee" ADD COLUMN "commissionOrderBps" INTEGER NOT NULL DEFAULT 0;`],
+  ];
+  for (const [colName, ddl] of missingEmployeeColumns) {
+    if (!empColNames.has(colName)) {
+      await prisma.$executeRawUnsafe(ddl);
+    }
+  }
 
   await prisma.$executeRawUnsafe(`
     CREATE TABLE IF NOT EXISTS "Role" (
@@ -309,6 +337,147 @@ export async function initializeDatabase(customDataDir?: string): Promise<Databa
     `CREATE INDEX IF NOT EXISTS "DiagnosticError_source_createdAt_idx" ON "DiagnosticError"("source", "createdAt");`,
   );
 
+  // Tabelas ETAPA 5: Clientes, Fornecedores e Anexos Genéricos
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "Customer" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "personType" TEXT NOT NULL DEFAULT 'PF',
+      "name" TEXT NOT NULL,
+      "tradeName" TEXT,
+      "document" TEXT,
+      "documentNormalized" TEXT,
+      "rgIe" TEXT,
+      "birthDate" TEXT,
+      "origin" TEXT,
+      "tagsJson" TEXT NOT NULL DEFAULT '[]',
+      "creditLimitCents" INTEGER NOT NULL DEFAULT 0,
+      "status" TEXT NOT NULL DEFAULT 'ACTIVE',
+      "notes" TEXT,
+      "active" BOOLEAN NOT NULL DEFAULT true,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "Customer_documentNormalized_idx" ON "Customer"("documentNormalized");`,
+  );
+  await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "Customer_name_idx" ON "Customer"("name");`);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "Customer_status_active_idx" ON "Customer"("status", "active");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "CustomerEmail" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "customerId" TEXT NOT NULL,
+      "email" TEXT NOT NULL,
+      "label" TEXT,
+      "isPrimary" BOOLEAN NOT NULL DEFAULT false,
+      CONSTRAINT "CustomerEmail_customerId_fkey" FOREIGN KEY ("customerId") REFERENCES "Customer" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "CustomerEmail_customerId_idx" ON "CustomerEmail"("customerId");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "CustomerPhone" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "customerId" TEXT NOT NULL,
+      "phone" TEXT NOT NULL,
+      "phoneNormalized" TEXT NOT NULL,
+      "label" TEXT,
+      "isWhatsapp" BOOLEAN NOT NULL DEFAULT false,
+      "isPrimary" BOOLEAN NOT NULL DEFAULT false,
+      CONSTRAINT "CustomerPhone_customerId_fkey" FOREIGN KEY ("customerId") REFERENCES "Customer" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "CustomerPhone_customerId_idx" ON "CustomerPhone"("customerId");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "CustomerPhone_phoneNormalized_idx" ON "CustomerPhone"("phoneNormalized");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "CustomerAddress" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "customerId" TEXT NOT NULL,
+      "addressType" TEXT NOT NULL DEFAULT 'ENTREGA_MONTAGEM',
+      "zipCode" TEXT,
+      "street" TEXT NOT NULL,
+      "number" TEXT NOT NULL,
+      "complement" TEXT,
+      "neighborhood" TEXT NOT NULL,
+      "city" TEXT NOT NULL,
+      "state" TEXT NOT NULL,
+      "referencePoint" TEXT,
+      "isPrimary" BOOLEAN NOT NULL DEFAULT false,
+      CONSTRAINT "CustomerAddress_customerId_fkey" FOREIGN KEY ("customerId") REFERENCES "Customer" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "CustomerAddress_customerId_idx" ON "CustomerAddress"("customerId");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "Supplier" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "personType" TEXT NOT NULL DEFAULT 'PJ',
+      "name" TEXT NOT NULL,
+      "tradeName" TEXT,
+      "document" TEXT,
+      "documentNormalized" TEXT,
+      "stateRegistration" TEXT,
+      "contactName" TEXT,
+      "phone" TEXT,
+      "whatsapp" TEXT,
+      "email" TEXT,
+      "website" TEXT,
+      "zipCode" TEXT,
+      "street" TEXT,
+      "number" TEXT,
+      "complement" TEXT,
+      "neighborhood" TEXT,
+      "city" TEXT,
+      "state" TEXT,
+      "paymentTerms" TEXT,
+      "categoriesJson" TEXT NOT NULL DEFAULT '[]',
+      "rating" INTEGER NOT NULL DEFAULT 5,
+      "leadTimeDays" INTEGER,
+      "suppliedItemsText" TEXT,
+      "notes" TEXT,
+      "active" BOOLEAN NOT NULL DEFAULT true,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "Supplier_documentNormalized_idx" ON "Supplier"("documentNormalized");`,
+  );
+  await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "Supplier_name_idx" ON "Supplier"("name");`);
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "Attachment" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "entityType" TEXT NOT NULL,
+      "entityId" TEXT NOT NULL,
+      "category" TEXT NOT NULL DEFAULT 'DOCUMENT',
+      "fileName" TEXT NOT NULL,
+      "mimeType" TEXT NOT NULL,
+      "sizeBytes" INTEGER NOT NULL,
+      "storageName" TEXT NOT NULL,
+      "thumbnailDataUrl" TEXT,
+      "notes" TEXT,
+      "uploadedByUserId" TEXT,
+      "uploadedByName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "Attachment_entityType_entityId_createdAt_idx" ON "Attachment"("entityType", "entityId", "createdAt");`,
+  );
+
   // Sincronizar catálogo de permissões
   for (const perm of PERMISSION_CATALOG) {
     await prisma.permission.upsert({
@@ -329,11 +498,11 @@ export async function initializeDatabase(customDataDir?: string): Promise<Databa
     });
   }
 
-  // Criar perfis iniciais sugeridos se ainda não existirem
+  // Criar perfis iniciais sugeridos se ainda não existirem e garantir novas permissões em bancos migrados
   for (const preset of INITIAL_ROLE_PRESETS) {
+    const permKeys = preset.permissions === '*' ? ALL_PERMISSION_KEYS : preset.permissions;
     const existingRole = await prisma.role.findUnique({where: {code: preset.code}});
     if (!existingRole) {
-      const permKeys = preset.permissions === '*' ? ALL_PERMISSION_KEYS : preset.permissions;
       await prisma.role.create({
         data: {
           code: preset.code,
@@ -347,21 +516,22 @@ export async function initializeDatabase(customDataDir?: string): Promise<Databa
           },
         },
       });
-    } else if (existingRole.code === 'ADMINISTRADOR') {
-      // Garantir que bancos migrados da Etapa 3 recebam a permissão diagnostics:view no Administrador
-      await prisma.rolePermission.upsert({
-        where: {
-          roleId_permissionKey: {
-            roleId: existingRole.id,
-            permissionKey: 'diagnostics:view',
+    } else if (preset.isSystem) {
+      for (const permissionKey of permKeys) {
+        await prisma.rolePermission.upsert({
+          where: {
+            roleId_permissionKey: {
+              roleId: existingRole.id,
+              permissionKey,
+            },
           },
-        },
-        update: {},
-        create: {
-          roleId: existingRole.id,
-          permissionKey: 'diagnostics:view',
-        },
-      });
+          update: {},
+          create: {
+            roleId: existingRole.id,
+            permissionKey,
+          },
+        });
+      }
     }
   }
 

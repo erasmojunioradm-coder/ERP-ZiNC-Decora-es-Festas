@@ -1,5 +1,5 @@
 import {isValidCNPJ, isValidCPF, SYSTEM_CONSTANTS} from '@zinc/shared';
-import {CheckCircle2, ShieldCheck, Sparkles} from 'lucide-react';
+import {CheckCircle2, ShieldCheck, Sparkles, Wand2} from 'lucide-react';
 import {useState} from 'react';
 import {
   CompanyFormFields,
@@ -14,12 +14,18 @@ const inputCls =
   'min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-violet-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white';
 
 export function FirstSetupWizardPage() {
-  const {applySession} = useAuth();
+  const {applySession, isDevPreview} = useAuth();
   const {showToast} = useToast();
 
   const [step, setStep] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const showDevQuickFill =
+    isDevPreview ||
+    import.meta.env.DEV ||
+    (typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'));
 
   const [owner, setOwner] = useState({
     name: '',
@@ -89,6 +95,53 @@ export function FirstSetupWizardPage() {
     }
   };
 
+  const handleFillDevTestData = () => {
+    setErrorMsg(null);
+    setOwner({
+      name: 'Erasmo Júnior (Teste)',
+      email: 'dono@zincdecoracoes.com.br',
+      cpf: '529.982.247-25',
+      phone: '(11) 99999-1111',
+      password: 'Zinc@2026!',
+      confirmPassword: 'Zinc@2026!',
+      pin: '1234',
+    });
+    setCompany({
+      ...EMPTY_COMPANY_FORM,
+      legalName: 'ZiNC Decorações & Festas LTDA',
+      tradeName: 'ZiNC Decorações & Festas',
+      cnpj: '11.222.333/0001-81',
+      stateRegistration: '123.456.789.012',
+      taxRegime: 'SIMPLES_NACIONAL',
+      cnae: '7739-0/03',
+      zipCode: '01310-100',
+      street: 'Av. Paulista',
+      number: '1000',
+      complement: 'Loja 02',
+      neighborhood: 'Bela Vista',
+      city: 'São Paulo',
+      state: 'SP',
+      phone: '(11) 3333-4444',
+      whatsapp: '(11) 99999-4444',
+      email: 'contato@zincdecoracoes.com.br',
+      instagram: '@zincdecoracoes',
+      legalRepName: 'Erasmo Júnior (Teste)',
+      legalRepCpf: '529.982.247-25',
+      legalRepRole: 'Proprietário',
+      pixKeyType: 'CNPJ',
+      pixKey: '11.222.333/0001-81',
+      pixReceiverName: 'ZiNC Decorações & Festas LTDA',
+      pixCity: 'São Paulo',
+    });
+    setStep(2);
+    showToast({
+      title: 'Dados de teste preenchidos!',
+      description:
+        'Login: dono@zincdecoracoes.com.br | Senha: Zinc@2026! | PIN PDV: 1234. Revise ou clique em Concluir.',
+      tone: 'success',
+    });
+  };
+
   const handleFinish = async () => {
     setErrorMsg(null);
     setSubmitting(true);
@@ -153,9 +206,21 @@ export function FirstSetupWizardPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-3.5 py-2 text-xs font-semibold text-violet-800 dark:border-violet-900 dark:bg-violet-950/50 dark:text-violet-200">
-            <ShieldCheck className="h-4 w-4 text-violet-600" />
-            <span>Cadastro único e protegido</span>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {showDevQuickFill && (
+              <button
+                type="button"
+                onClick={handleFillDevTestData}
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-pink-300 bg-pink-50 px-3.5 py-2 text-xs font-bold text-pink-700 transition-colors hover:bg-pink-100 dark:border-pink-800 dark:bg-pink-950/50 dark:text-pink-300 cursor-pointer"
+              >
+                <Wand2 className="h-4 w-4" />
+                Preencher dados de teste (1 clique)
+              </button>
+            )}
+            <div className="flex items-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-3.5 py-2 text-xs font-semibold text-violet-800 dark:border-violet-900 dark:bg-violet-950/50 dark:text-violet-200">
+              <ShieldCheck className="h-4 w-4 text-violet-600" />
+              <span>Cadastro único e protegido</span>
+            </div>
           </div>
         </header>
 

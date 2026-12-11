@@ -28,7 +28,7 @@ import {
 function validateDataImageUrl(val: string | null | undefined): boolean {
   if (!val) return true;
   if (val.length > 1_500_000) return false;
-  return /^data:image\/(png|jpeg|jpg|webp|svg\+xml);base64,[a-zA-Z0-9+/=]+$/i.test(val);
+  return /^data:image\/(png|jpeg|jpg|webp);base64,[a-zA-Z0-9+/=]+$/i.test(val);
 }
 
 const setupCompleteSchema = z.object({
@@ -133,10 +133,14 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
 
     const hasCompany = Boolean(company?.setupCompleted);
     const hasOwner = ownerCount > 0;
+    const isDevPreview =
+      process.env.ZINC_PACKAGED !== '1' &&
+      (process.env.NODE_ENV !== 'production' || Boolean(process.env.APP_URL));
     return reply.status(200).send({
       needsSetup: !hasCompany || !hasOwner,
       hasCompany,
       hasOwner,
+      isDevPreview,
     });
   });
 
@@ -674,19 +678,50 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
         });
       }
 
+      const settingsRows = await prisma.setting.findMany({
+        where: {key: {in: ['auth.maxFailedAttempts', 'auth.lockoutMinutes', 'auth.sessionHours']}},
+      });
+      const settingsMap = new Map(settingsRows.map((s) => [s.key, s.value]));
+      const maxAttempts = parseSettingInt(settingsMap.get('auth.maxFailedAttempts'), 5);
+      const lockoutMinutes = parseSettingInt(settingsMap.get('auth.lockoutMinutes'), 15);
+      const sessionHours = parseSettingInt(settingsMap.get('auth.sessionHours'), 12);
+
       const pinOk = await verifySecret(target.pinHash, parsed.data.pin);
       if (!pinOk) {
+        const nextCount = target.failedLoginCount + 1;
+        const shouldLock = nextCount >= maxAttempts;
+        const lockedUntil = shouldLock ? new Date(Date.now() + lockoutMinutes * 60 * 1000) : null;
+
+        await prisma.user.update({
+          where: {id: target.id},
+          data: {
+            failedLoginCount: shouldLock ? 0 : nextCount,
+            lockedUntil,
+          },
+        });
+
         await writeAuditLog(prisma, {
           actorUserId: currentActor.userId,
           actorName: currentActor.name,
           actorRole: currentActor.roleName,
-          action: 'AUTH_PIN_SWITCH_FAILED',
+          action: shouldLock ? 'AUTH_PIN_SWITCH_LOCKED' : 'AUTH_PIN_SWITCH_FAILED',
           entityType: 'User',
           entityId: target.id,
-          summary: `Tentativa de troca de operador no PDV falhou para ${target.email} (PIN incorreto).`,
+          summary: shouldLock
+            ? `Operador ${target.email} bloqueado por ${lockoutMinutes} minutos após ${maxAttempts} falhas de PIN no PDV.`
+            : `Tentativa de troca de operador no PDV falhou para ${target.email} (PIN incorreto ${nextCount}/${maxAttempts}).`,
           ipAddress: request.ip,
           requestId: request.id,
         });
+
+        if (shouldLock) {
+          throw new AppError({
+            code: ErrorCode.ACCOUNT_LOCKED,
+            message: `Muitas tentativas incorretas de PIN. Operador bloqueado por ${lockoutMinutes} minutos.`,
+            statusCode: 423,
+          });
+        }
+
         throw new AppError({
           code: ErrorCode.UNAUTHORIZED,
           message: 'PIN do operador incorreto.',
@@ -695,12 +730,21 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
 
       const rawSessionToken = generateOpaqueToken(32);
       const tokenHash = hashToken(rawSessionToken);
-      const expiresAt = new Date(Date.now() + 12 * 60 * 60 * 1000);
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + sessionHours * 60 * 60 * 1000);
 
       await prisma.$transaction([
+        prisma.user.update({
+          where: {id: target.id},
+          data: {
+            failedLoginCount: 0,
+            lockedUntil: null,
+            lastLoginAt: now,
+          },
+        }),
         prisma.session.update({
           where: {id: currentActor.sessionId},
-          data: {revokedAt: new Date()},
+          data: {revokedAt: now},
         }),
         prisma.session.create({
           data: {
@@ -940,7 +984,8 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
           name: data.name,
           cpf: normalizedCpf,
           phone: data.phone || null,
-          avatarDataUrl: data.avatarDataUrl ?? beforeUser.avatarDataUrl,
+          avatarDataUrl:
+            data.avatarDataUrl !== undefined ? data.avatarDataUrl : beforeUser.avatarDataUrl,
           pinHash: nextPinHash,
         },
       });

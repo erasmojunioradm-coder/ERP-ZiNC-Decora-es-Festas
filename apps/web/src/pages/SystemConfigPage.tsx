@@ -292,8 +292,10 @@ export function SystemConfigPage({
         const res = await window.zincDesktop.testClientConnection(remoteAddress);
         setConnectionResult({ok: res.ok, message: res.message});
       } else {
-        const clean = remoteAddress.trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
-        const resp = await fetch(`http://${clean}/health`, {cache: 'no-store'});
+        const rawAddr = remoteAddress.trim().replace(/\/+$/, '');
+        const targetBase = /^https?:\/\//i.test(rawAddr) ? rawAddr : `http://${rawAddr}`;
+        const clean = rawAddr.replace(/^https?:\/\//i, '');
+        const resp = await fetch(`${targetBase}/health`, {cache: 'no-store'});
         if (!resp.ok) {
           setConnectionResult({
             ok: false,

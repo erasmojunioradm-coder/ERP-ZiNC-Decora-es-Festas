@@ -21,6 +21,7 @@
         "eslint": "^10.16.0",
         "express": "^4.21.2",
         "fastify": "^5.12.8",
+        "fflate": "^0.8.4",
         "globals": "^17.15.0",
         "lucide-react": "^0.546.0",
         "motion": "^12.23.24",
@@ -51,9 +52,11 @@
       "name": "@zinc/server",
       "version": "0.1.0",
       "dependencies": {
+        "@fastify/cookie": "^11.1.5",
         "@fastify/cors": "^11.4.3",
         "@prisma/client": "^6.19.3",
         "@zinc/shared": "workspace:*",
+        "argon2": "^0.45.2",
         "fastify": "^5.12.8",
         "zod": "^4.6.7",
       },
@@ -586,6 +589,8 @@
     "fdir": ["fdir@6.5.0", "", { "peerDependencies": { "picomatch": "^3 || ^4" }, "optionalPeers": ["picomatch"] }, "sha512-tIbYtZbucOs0BRGqPJkshJUYdL+SDH7dVM8gjy+ERp3WAUjLEFJE+02kanyHtwjWOnwrKYBiwAmM0p4kLJAnXg=="],
 
     "fetch-blob": ["fetch-blob@3.2.0", "", { "dependencies": { "node-domexception": "^1.0.0", "web-streams-polyfill": "^3.0.3" } }, "sha512-7yAQpD2UMJzLi1Dqv7qFYnPbaPx7ZfFK6PiIxQ4PfkGPyNyl2Ugx+a/umUonmKqjhM4DnfbMvdX6otXq83soQQ=="],
+
+    "fflate": ["fflate@0.8.4", "", {}, "sha512-31zLjOeUJqsPvFbeH42HtJbWsD1yuoqmx8qkBr34rC7FbWbN8R8wdFydoXLcT2zM+LjOdXZxUQ6e7lcub5vuoQ=="],
 
     "file-entry-cache": ["file-entry-cache@11.1.5", "", { "dependencies": { "flat-cache": "^6.1.23" } }, "sha512-+PFTHITI08JIGhnNpGNI8T8inUpgZfk3GNEqfT9R2zZV2iFXg3CvqzSl/uEhs7TSGujYRELEANyDvS8Fj7+S7Q=="],
 
