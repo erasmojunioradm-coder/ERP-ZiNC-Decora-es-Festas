@@ -455,7 +455,7 @@ export function registerCustomerRoutes(app: FastifyInstance, prisma: PrismaClien
     },
   );
 
-  // Aba Histórico do cliente (alimentada por anexos/auditoria agora e pelas etapas 7-12)
+  // Aba Histórico do cliente (alimentada por orçamentos, locações, financeiro, anexos e auditoria)
   app.get(
     '/api/v1/customers/:id/history',
     {preHandler: requirePermission(prisma, 'customers:view')},
@@ -466,7 +466,7 @@ export function registerCustomerRoutes(app: FastifyInstance, prisma: PrismaClien
         throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Cliente não encontrado.'});
       }
 
-      const [attachments, auditLogs] = await Promise.all([
+      const [attachments, auditLogs, quotes, rentals, financeEntries] = await Promise.all([
         prisma.attachment.findMany({
           where: {entityType: 'CUSTOMER', entityId: id},
           orderBy: {createdAt: 'desc'},
@@ -476,28 +476,94 @@ export function registerCustomerRoutes(app: FastifyInstance, prisma: PrismaClien
           orderBy: {createdAt: 'desc'},
           take: 50,
         }),
+        prisma.rentalQuote.findMany({
+          where: {customerId: id},
+          orderBy: {createdAt: 'desc'},
+          take: 50,
+        }),
+        prisma.rentalOrder.findMany({
+          where: {customerId: id},
+          include: {allocations: {select: {unitAssetCode: true}}},
+          orderBy: {createdAt: 'desc'},
+          take: 50,
+        }),
+        prisma.financeEntry.findMany({
+          where: {customerId: id, kind: 'RECEIVABLE', cancelledAt: null},
+          include: {installments: true},
+          orderBy: {createdAt: 'desc'},
+          take: 50,
+        }),
       ]);
+
+      let totalSpentCents = 0;
+      let pendingCents = 0;
+      const payments: Array<{
+        id: string;
+        code: string;
+        description: string;
+        totalCents: number;
+        paidCents: number;
+        issueDate: string;
+      }> = [];
+
+      for (const entry of financeEntries) {
+        const entryPaid = entry.installments.reduce((acc, inst) => acc + inst.paidCents, 0);
+        const entryOpen = entry.installments.reduce(
+          (acc, inst) => acc + Math.max(0, inst.amountCents - inst.paidCents),
+          0,
+        );
+        totalSpentCents += entryPaid;
+        pendingCents += entryOpen;
+        payments.push({
+          id: entry.id,
+          code: entry.code,
+          description: entry.description,
+          totalCents: entry.totalCents,
+          paidCents: entryPaid,
+          issueDate: entry.issueDate,
+        });
+      }
+
+      const rentalsActiveCount = rentals.filter(
+        (r) => !['CLOSED', 'CANCELLED'].includes(r.status),
+      ).length;
+      const rentalsCompletedCount = rentals.filter((r) => r.status === 'CLOSED').length;
 
       return reply.status(200).send({
         customerId: id,
         summary: {
-          totalSpentCents: 0,
-          pendingCents: 0,
-          quotesCount: 0,
-          contractsCount: 0,
+          totalSpentCents,
+          pendingCents,
+          quotesCount: quotes.length,
+          contractsCount: rentals.filter((r) => Boolean(r.contractId)).length,
           posSalesCount: 0,
-          rentalsActiveCount: 0,
-          rentalsCompletedCount: 0,
+          rentalsActiveCount,
+          rentalsCompletedCount,
           customOrdersCount: 0,
-          paymentsCount: 0,
+          paymentsCount: payments.length,
           attachmentsCount: attachments.length,
         },
-        quotes: [],
+        quotes: quotes.map((q) => ({
+          id: q.id,
+          code: q.code,
+          status: q.status,
+          pickupDate: q.pickupDate,
+          returnDate: q.returnDate,
+          totalCents: q.totalCents,
+        })),
         contracts: [],
         posSales: [],
-        rentals: [],
+        rentals: rentals.map((r) => ({
+          id: r.id,
+          code: r.code,
+          status: r.status,
+          pickupDate: r.pickupDate,
+          returnDate: r.returnDate,
+          totalCents: r.totalCents,
+          unitsCount: r.allocations.length,
+        })),
         customOrders: [],
-        payments: [],
+        payments,
         auditEvents: auditLogs.map((a) => ({
           id: a.id,
           action: a.action,

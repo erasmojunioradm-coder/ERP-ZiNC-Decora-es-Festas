@@ -31,6 +31,10 @@ import {ContasFluxoPage} from './finance/ContasFluxoPage.js';
 import {ContasReceberPagarPage} from './finance/ContasReceberPagarPage.js';
 import {EstoqueComprasPage} from './inventory/EstoqueComprasPage.js';
 import {PatrimonioPage} from './inventory/PatrimonioPage.js';
+import {AgendaPage} from './rentals/AgendaPage.js';
+import {CentralComercialPage} from './rentals/CentralComercialPage.js';
+import {LocacoesPage} from './rentals/LocacoesPage.js';
+import {OrcamentosPage} from './rentals/OrcamentosPage.js';
 
 export interface SectionHubProps {
   groupId: MenuGroupId;
@@ -101,6 +105,14 @@ export function SectionHubPage({
         return <OndeFicaPage />;
       case 'pdv-caixa':
         return <PosQuickCustomerPreviewPage />;
+      case 'pdv-orcamentos':
+        return <CentralComercialPage />;
+      case 'orcamentos':
+        return <OrcamentosPage />;
+      case 'locacoes':
+        return <LocacoesPage />;
+      case 'agenda-loja':
+        return <AgendaPage />;
       case 'clientes':
         return <CustomersPage />;
       case 'fornecedores':

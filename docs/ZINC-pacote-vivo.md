@@ -1,8 +1,8 @@
 # Pacote Vivo — ERP ZiNC Decorações & Festas
 
 - **Versão atual:** `0.1.0`
-- **Etapa concluída:** ETAPA 8 — Estoque separado por classe, Consumíveis com conversão, Lotes/Validade, Compras + NF-e XML, Curva ABC e Inventário Patrimonial da Loja
-- **Versão do esquema do banco:** `0007_etapa8_inventory_assets_purchases` (SQLite WAL)
+- **Etapa concluída:** ETAPA 9 — Loja: locação (agenda, disponibilidade, orçamento, operação e devolução)
+- **Versão do esquema do banco:** `0008_etapa9_rentals_quotes_agenda` (SQLite WAL)
 - **Porta padrão do servidor:** `4320` (`ZINC_PORT`)
 - **Pasta de dados isolada:** `ZINC_DATA_DIR` (padrão `AppData\ZINC-Decoracoes` no Windows e `~/.local/share/ZINC-Decoracoes` no Linux)
 
@@ -18,5 +18,6 @@
 | 6 | Produtos de venda (variações, múltiplos barcodes, promoções), Acervo de locação (unidades patrimoniais sequenciais com QR Code, manutenção e preços por cliente), Serviços da loja, Kits Pegue e Monte com checagem por data, Catálogo Visual, reajuste em massa, histórico de preços e etiquetas PDF 100% offline | Concluído |
 | 7 | Financeiro base: plano de contas simples, centros de custo, contas bancárias/gavetas PDV/carteiras, transferências internas, implantação de saldos iniciais (contas + títulos + importação CSV/XLSX), contas a receber/pagar com rateio exato em centavos, despesa avulsa, multa e juros por atraso, baixa parcial/total, estorno auditado, comprovantes anexados e fluxo de caixa com gráficos 2D semanal/mensal/anual | Concluído |
 | 8 | Inventário patrimonial próprio da loja (ficha, foto, depreciação demonstrativa com memória de cálculo, etiquetas QR, inventário físico, exportação contador/seguro e aprovação auditada), Estoque rigorosamente separado (mercadorias, acervo QR sem auto-liberação de alugados e consumíveis com conversão), Lotes/validade, Inventário cego/inicial, Compras com importação XML NF-e + contas a pagar e alertas na tela inicial | Concluído |
-| 9–20 | Próximas etapas do sistema | Pendente |
+| 9 | Orçamentos de locação/venda/misto (WhatsApp e PDF offline com fotos), Hold provisório opcional, Motor de disponibilidade com preparo e kits, Conversão em 1 clique, Agenda Mensal/Semanal/Geral/Gantt com drag-and-drop anti-conflito, Fluxo completo de locação, Checklist com foto na saída e devolução, Avarias/Perdas/Multas com aprovação gerencial, Manutenção/Limpeza do acervo e Central Comercial Integrada | Concluído |
+| 10–20 | Próximas etapas do sistema | Pendente |
 

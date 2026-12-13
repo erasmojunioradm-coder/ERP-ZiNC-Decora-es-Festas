@@ -73,8 +73,10 @@ model Employee {
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 
-  userAccount User?
-  fixedAssets FixedAsset[]
+  userAccount  User?
+  fixedAssets  FixedAsset[]
+  rentalQuotes RentalQuote[]
+  rentalOrders RentalOrder[]
 }
 
 model Role {
@@ -271,6 +273,8 @@ model Customer {
   addresses          CustomerAddress[]
   rentalCustomPrices RentalCustomerPrice[]
   financeEntries     FinanceEntry[]
+  rentalQuotes       RentalQuote[]
+  rentalOrders       RentalOrder[]
 
   @@index([documentNormalized])
   @@index([name])
@@ -448,6 +452,8 @@ model Product {
   stockMovements     StockMovement[]
   inventoryLines     StockInventoryCountLine[]
   purchaseOrderItems PurchaseOrderItem[]
+  quoteItems         RentalQuoteItem[]
+  rentalOrderItems   RentalOrderItem[]
 
   @@index([name])
   @@index([categoryId, active])
@@ -526,6 +532,9 @@ model RentalModel {
   customerPrices     RentalCustomerPrice[]
   kitItems           KitItem[]
   purchaseOrderItems PurchaseOrderItem[]
+  quoteItems         RentalQuoteItem[]
+  rentalOrderItems   RentalOrderItem[]
+  unitAllocations    RentalUnitAllocation[]
 
   @@index([name])
   @@index([categoryId, active])
@@ -548,9 +557,12 @@ model RentalUnit {
   updatedAt            DateTime  @updatedAt
 
   rentalModel    RentalModel               @relation(fields: [rentalModelId], references: [id], onDelete: Cascade)
-  events         RentalUnitEvent[]
-  stockMovements StockMovement[]
-  inventoryLines StockInventoryCountLine[]
+  events            RentalUnitEvent[]
+  stockMovements    StockMovement[]
+  inventoryLines    StockInventoryCountLine[]
+  allocations       RentalUnitAllocation[]
+  maintenanceOrders RentalMaintenanceOrder[]
+  rentalCharges     RentalCharge[]
 
   @@index([rentalModelId, status])
   @@index([status, active])
@@ -609,8 +621,10 @@ model DecorationService {
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
-  category CatalogCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
-  kitItems KitItem[]
+  category         CatalogCategory?  @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  kitItems         KitItem[]
+  quoteItems       RentalQuoteItem[]
+  rentalOrderItems RentalOrderItem[]
 
   @@index([serviceType, active])
 }
@@ -632,8 +646,10 @@ model Kit {
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
-  photos CatalogPhoto[]
-  items  KitItem[]
+  photos           CatalogPhoto[]
+  items            KitItem[]
+  quoteItems       RentalQuoteItem[]
+  rentalOrderItems RentalOrderItem[]
 
   @@index([name])
   @@index([theme, active])
@@ -784,8 +800,12 @@ model FinanceEntry {
   costCenter   FinanceCostCenter?   @relation(fields: [costCenterId], references: [id], onDelete: SetNull)
   customer     Customer?            @relation(fields: [customerId], references: [id], onDelete: SetNull)
   supplier       Supplier?            @relation(fields: [supplierId], references: [id], onDelete: SetNull)
-  installments   FinanceInstallment[]
-  purchaseOrders PurchaseOrder[]
+  installments        FinanceInstallment[]
+  purchaseOrders      PurchaseOrder[]
+  rentalOrdersPrimary RentalOrder[]        @relation("RentalPrimaryFinance")
+  rentalOrdersExtra   RentalOrder[]        @relation("RentalExtraFinance")
+  rentalCharges       RentalCharge[]
+  rentalMaintenances  RentalMaintenanceOrder[]
 
   @@index([kind, origin, createdAt])
   @@index([customerId])
@@ -1216,4 +1236,281 @@ model PurchaseReceipt {
 
   @@index([purchaseOrderId, createdAt])
 }
+
+model RentalQuote {
+  id                     String    @id @default(uuid())
+  code                   String    @unique
+  kind                   String    @default("RENTAL")
+  status                 String    @default("DRAFT")
+  customerId             String?
+  customerName           String
+  customerPhone          String?
+  customerEmail          String?
+  sellerEmployeeId       String?
+  sellerName             String?
+  eventDate              String?
+  pickupDate             String
+  pickupTime             String    @default("09:00")
+  returnDate             String
+  returnTime             String    @default("18:00")
+  deliveryMode           String    @default("PICKUP_STORE")
+  deliveryAddress        String?
+  eventTheme             String?
+  provisionalHoldEnabled Boolean   @default(false)
+  holdExpiresAt          DateTime?
+  validUntil             String
+  subtotalCents          Int       @default(0)
+  discountCents          Int       @default(0)
+  discountReason         String?
+  serviceFeeCents        Int       @default(0)
+  totalCents             Int       @default(0)
+  depositCents           Int       @default(0)
+  suggestedSignalCents   Int       @default(0)
+  paymentTerms           String?
+  notes                  String?
+  lostReason             String?
+  sentVia                String?
+  sentAt                 DateTime?
+  approvedAt             DateTime?
+  convertedRentalId      String?
+  createdByUserId        String?
+  createdByName          String?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  customer     Customer?         @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  seller       Employee?         @relation(fields: [sellerEmployeeId], references: [id], onDelete: SetNull)
+  items        RentalQuoteItem[]
+  rentalOrders RentalOrder[]
+
+  @@index([status, pickupDate])
+  @@index([customerId, createdAt])
+  @@index([provisionalHoldEnabled, holdExpiresAt])
+}
+
+model RentalQuoteItem {
+  id               String  @id @default(uuid())
+  quoteId          String
+  itemType         String
+  rentalModelId    String?
+  kitId            String?
+  productId        String?
+  productVariantId String?
+  serviceId        String?
+  code             String
+  name             String
+  quantity         Int     @default(1)
+  days             Int     @default(1)
+  unitPriceCents   Int     @default(0)
+  discountCents    Int     @default(0)
+  totalCents       Int     @default(0)
+  depositCents     Int     @default(0)
+  photoDataUrl     String?
+  notes            String?
+  sortOrder        Int     @default(0)
+
+  quote       RentalQuote        @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  rentalModel RentalModel?       @relation(fields: [rentalModelId], references: [id], onDelete: SetNull)
+  kit         Kit?               @relation(fields: [kitId], references: [id], onDelete: SetNull)
+  product     Product?           @relation(fields: [productId], references: [id], onDelete: SetNull)
+  service     DecorationService? @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+
+  @@index([quoteId, sortOrder])
+}
+
+model RentalOrder {
+  id                   String    @id @default(uuid())
+  code                 String    @unique
+  quoteId              String?
+  customerId           String
+  customerName         String
+  customerPhone        String?
+  sellerEmployeeId     String?
+  sellerName           String?
+  contractId           String?
+  status               String    @default("RESERVED")
+  eventDate            String?
+  pickupDate           String
+  pickupTime           String    @default("09:00")
+  returnDate           String
+  returnTime           String    @default("18:00")
+  actualPickupAt       DateTime?
+  actualReturnAt       DateTime?
+  inspectedAt          DateTime?
+  closedAt             DateTime?
+  cancelledAt          DateTime?
+  cancellationReason   String?
+  deliveryMode         String    @default("PICKUP_STORE")
+  deliveryAddress      String?
+  eventTheme           String?
+  subtotalCents        Int       @default(0)
+  discountCents        Int       @default(0)
+  serviceFeeCents      Int       @default(0)
+  extraChargesCents    Int       @default(0)
+  totalCents           Int       @default(0)
+  depositRequiredCents Int       @default(0)
+  depositHeldCents     Int       @default(0)
+  depositDeductedCents Int       @default(0)
+  depositReturnedCents Int       @default(0)
+  signalRequiredCents  Int       @default(0)
+  signalPaidCents      Int       @default(0)
+  signalPaymentMethod  String?
+  balancePaymentMethod String?
+  installmentCount     Int       @default(1)
+  financeEntryId       String?
+  extraFinanceEntryId  String?
+  returnCondition      String?
+  returnNotes          String?
+  notes                String?
+  createdByUserId      String?
+  createdByName        String?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  quote             RentalQuote?             @relation(fields: [quoteId], references: [id], onDelete: SetNull)
+  customer          Customer                 @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  seller            Employee?                @relation(fields: [sellerEmployeeId], references: [id], onDelete: SetNull)
+  financeEntry      FinanceEntry?            @relation("RentalPrimaryFinance", fields: [financeEntryId], references: [id], onDelete: SetNull)
+  extraFinanceEntry FinanceEntry?            @relation("RentalExtraFinance", fields: [extraFinanceEntryId], references: [id], onDelete: SetNull)
+  items             RentalOrderItem[]
+  allocations       RentalUnitAllocation[]
+  events            RentalOrderEvent[]
+  charges           RentalCharge[]
+  maintenanceOrders RentalMaintenanceOrder[]
+
+  @@index([status, pickupDate, returnDate])
+  @@index([customerId, createdAt])
+  @@index([quoteId])
+}
+
+model RentalOrderItem {
+  id                    String  @id @default(uuid())
+  rentalOrderId         String
+  itemType              String
+  rentalModelId         String?
+  kitId                 String?
+  productId             String?
+  serviceId             String?
+  code                  String
+  name                  String
+  quantity              Int     @default(1)
+  days                  Int     @default(1)
+  unitPriceCents        Int     @default(0)
+  discountCents         Int     @default(0)
+  totalCents            Int     @default(0)
+  replacementValueCents Int     @default(0)
+  lateFeeDailyCents     Int     @default(0)
+  sortOrder             Int     @default(0)
+
+  rentalOrder RentalOrder        @relation(fields: [rentalOrderId], references: [id], onDelete: Cascade)
+  rentalModel RentalModel?       @relation(fields: [rentalModelId], references: [id], onDelete: SetNull)
+  kit         Kit?               @relation(fields: [kitId], references: [id], onDelete: SetNull)
+  product     Product?           @relation(fields: [productId], references: [id], onDelete: SetNull)
+  service     DecorationService? @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+
+  @@index([rentalOrderId, sortOrder])
+}
+
+model RentalUnitAllocation {
+  id                   String    @id @default(uuid())
+  rentalOrderId        String
+  rentalOrderItemId    String?
+  rentalUnitId         String
+  rentalModelId        String
+  unitAssetCode        String
+  status               String    @default("RESERVED")
+  checkoutCheckedAt    DateTime?
+  checkoutByName       String?
+  checkoutCondition    String?
+  checkoutNotes        String?
+  checkoutPhotoDataUrl String?
+  returnCheckedAt      DateTime?
+  returnByName         String?
+  returnCondition      String?
+  returnNotes          String?
+  returnPhotoDataUrl   String?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  rentalOrder RentalOrder @relation(fields: [rentalOrderId], references: [id], onDelete: Cascade)
+  rentalUnit  RentalUnit  @relation(fields: [rentalUnitId], references: [id], onDelete: Cascade)
+  rentalModel RentalModel @relation(fields: [rentalModelId], references: [id], onDelete: Cascade)
+
+  @@index([rentalOrderId])
+  @@index([rentalUnitId, status])
+  @@index([rentalModelId, status])
+}
+
+model RentalOrderEvent {
+  id            String   @id @default(uuid())
+  rentalOrderId String
+  fromStatus    String?
+  toStatus      String
+  actionLabel   String
+  notes         String?
+  actorUserId   String?
+  actorName     String?
+  createdAt     DateTime @default(now())
+
+  rentalOrder RentalOrder @relation(fields: [rentalOrderId], references: [id], onDelete: Cascade)
+
+  @@index([rentalOrderId, createdAt])
+}
+
+model RentalCharge {
+  id                       String    @id @default(uuid())
+  rentalOrderId            String
+  rentalUnitId             String?
+  chargeType               String
+  description              String
+  amountCents              Int
+  deductedFromDepositCents Int       @default(0)
+  receivableBalanceCents   Int       @default(0)
+  status                   String    @default("PENDING_APPROVAL")
+  approvedByUserId         String?
+  approvedByName           String?
+  approvedAt               DateTime?
+  financeEntryId           String?
+  notes                    String?
+  createdByUserId          String?
+  createdByName            String?
+  createdAt                DateTime  @default(now())
+
+  rentalOrder  RentalOrder   @relation(fields: [rentalOrderId], references: [id], onDelete: Cascade)
+  rentalUnit   RentalUnit?   @relation(fields: [rentalUnitId], references: [id], onDelete: SetNull)
+  financeEntry FinanceEntry? @relation(fields: [financeEntryId], references: [id], onDelete: SetNull)
+
+  @@index([rentalOrderId, status])
+  @@index([status, createdAt])
+}
+
+model RentalMaintenanceOrder {
+  id              String    @id @default(uuid())
+  code            String    @unique
+  rentalUnitId    String
+  serviceKind     String    @default("MAINTENANCE")
+  status          String    @default("OPEN")
+  priority        String    @default("NORMAL")
+  description     String
+  startDate       String
+  expectedEndDate String?
+  completedAt     DateTime?
+  costCents       Int       @default(0)
+  providerName    String?
+  notes           String?
+  financeEntryId  String?
+  rentalOrderId   String?
+  createdByUserId String?
+  createdByName   String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  rentalUnit   RentalUnit    @relation(fields: [rentalUnitId], references: [id], onDelete: Cascade)
+  financeEntry FinanceEntry? @relation(fields: [financeEntryId], references: [id], onDelete: SetNull)
+  rentalOrder  RentalOrder?  @relation(fields: [rentalOrderId], references: [id], onDelete: SetNull)
+
+  @@index([rentalUnitId, status])
+  @@index([status, startDate])
+}
+
 

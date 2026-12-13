@@ -14,6 +14,7 @@ import {
 import {useNavigate} from 'react-router-dom';
 import {SYSTEM_CONSTANTS, type HealthResponse} from '@zinc/shared';
 import type {InventoryAlertsResponse} from '../components/inventory/inventory-types.js';
+import type {OperationalSummaryResponse} from '../components/rentals/rental-types.js';
 import {MENU_REGISTRY} from '../config/menu-registry.js';
 import {useAuth} from '../context/AuthContext.js';
 import {usePreferences} from '../context/PreferencesContext.js';
@@ -46,10 +47,23 @@ export function HomePage({
     hasPermission('inventory:view') ||
     hasPermission('assets:view');
 
+  const canSeeRentalsSummary =
+    Boolean(user?.isOwner) ||
+    hasPermission('dashboard:view') ||
+    hasPermission('rentals:view') ||
+    hasPermission('agenda:view') ||
+    hasPermission('pos:operate');
+
   const alertsQuery = useQuery({
     queryKey: ['inventory-alerts'],
     enabled: canSeeAlerts,
     queryFn: () => apiFetch<InventoryAlertsResponse>('/api/v1/inventory/alerts'),
+  });
+
+  const rentalSummaryQuery = useQuery({
+    queryKey: ['rental-operational-summary'],
+    enabled: canSeeRentalsSummary,
+    queryFn: () => apiFetch<OperationalSummaryResponse>('/api/v1/rentals/operational-summary'),
   });
 
   const favoriteMenus = MENU_REGISTRY.filter(
@@ -57,6 +71,7 @@ export function HomePage({
   );
   const serverOnline = Boolean(health?.ok && health?.dbStatus === 'ok');
   const alertsData = alertsQuery.data;
+  const rentalSummary = rentalSummaryQuery.data;
 
   const quickActions = [
     {
@@ -179,11 +194,15 @@ export function HomePage({
           onClick={() => navigate('/estoque')}
         />
         <StatCard
-          label="Retiradas de Hoje"
-          value="0"
-          hint="Contratos agendados na Etapa 9"
+          label="Retiradas / Devoluções Hoje"
+          value={String(rentalSummary?.counts.todayPickupsReturns ?? 0)}
+          hint={
+            rentalSummary
+              ? `${rentalSummary.todayPickups.length} saída(s) · ${rentalSummary.todayReturns.length} retorno(s)${rentalSummary.counts.overdueReturns > 0 ? ` · ${rentalSummary.counts.overdueReturns} atrasada(s)` : ''}`
+              : 'Agenda integrada de locações'
+          }
           icon={CalendarClock}
-          tone="violet"
+          tone={(rentalSummary?.counts.overdueReturns ?? 0) > 0 ? 'rose' : 'violet'}
           onClick={() => navigate('/agenda')}
         />
         <StatCard
@@ -195,6 +214,107 @@ export function HomePage({
           onClick={() => navigate('/encomendas')}
         />
       </section>
+
+      {/* Alertas operacionais de Locação, Devolução, Atrasos e Manutenção */}
+      {canSeeRentalsSummary && (
+        <SectionCard
+          title="Movimentação do Dia na Locação, Atrasos e Manutenção"
+          description="Retiradas agendadas para hoje, devoluções esperadas, itens em atraso e peças paradas em manutenção ou limpeza."
+          action={
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => navigate('/locacoes')}
+                className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-violet-700 hover:bg-violet-50 dark:border-slate-700 dark:text-violet-300 cursor-pointer"
+              >
+                Abrir Locações
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/agenda')}
+                className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-violet-700 hover:bg-violet-50 dark:border-slate-700 dark:text-violet-300 cursor-pointer"
+              >
+                Ver Agenda Gantt
+              </button>
+            </div>
+          }
+        >
+          {!rentalSummary ||
+          (rentalSummary.todayPickups.length === 0 &&
+            rentalSummary.todayReturns.length === 0 &&
+            rentalSummary.overdueList.length === 0 &&
+            rentalSummary.maintenanceList.length === 0) ? (
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              Nenhuma retirada, devolução pendente ou manutenção em aberto hoje.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-200 dark:divide-slate-800">
+              {rentalSummary.overdueList.slice(0, 5).map((item) => (
+                <div
+                  key={`overdue-${item.id}`}
+                  className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                >
+                  <div>
+                    <p className="font-semibold text-rose-700 dark:text-rose-300">
+                      ATRASO: {item.code} — {item.customerName}
+                    </p>
+                    <p className="text-slate-500">
+                      Retorno previsto: {item.returnDate} ({item.returnTime}) · {item.lateDays} dia(s) de atraso · {item.unitsCount} peça(s)
+                    </p>
+                  </div>
+                  <StatusBadge label="Devolução atrasada" tone="danger" />
+                </div>
+              ))}
+              {rentalSummary.todayPickups.slice(0, 5).map((item) => (
+                <div
+                  key={`pickup-${item.id}`}
+                  className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                >
+                  <div>
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      Retirada Hoje: {item.code} — {item.customerName}
+                    </p>
+                    <p className="text-slate-500">
+                      Horário: {item.pickupTime} · {item.unitsCount} peça(s)
+                    </p>
+                  </div>
+                  <StatusBadge label="Saída prevista" tone="info" />
+                </div>
+              ))}
+              {rentalSummary.todayReturns.slice(0, 5).map((item) => (
+                <div
+                  key={`return-${item.id}`}
+                  className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                >
+                  <div>
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      Devolução Hoje: {item.code} — {item.customerName}
+                    </p>
+                    <p className="text-slate-500">
+                      Horário: {item.returnTime} · {item.unitsCount} peça(s)
+                    </p>
+                  </div>
+                  <StatusBadge label="Retorno esperado" tone="success" />
+                </div>
+              ))}
+              {rentalSummary.maintenanceList.slice(0, 4).map((m) => (
+                <div
+                  key={`maint-${m.id}`}
+                  className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                >
+                  <div>
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      {m.code}: {m.assetCode} — {m.modelName}
+                    </p>
+                    <p className="text-slate-500">{m.description}</p>
+                  </div>
+                  <StatusBadge label="Em manutenção / limpeza" tone="warning" />
+                </div>
+              ))}
+            </div>
+          )}
+        </SectionCard>
+      )}
 
       {/* Alertas reais de Estoque, Validade e Patrimônio */}
       {canSeeAlerts && (

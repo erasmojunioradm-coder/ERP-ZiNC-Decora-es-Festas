@@ -13,4 +13,5 @@
 - [ETAPA 6 — Catálogo de Produtos, Acervo de Locação, Patrimônio QR, Kits e Serviços](docs/registro/06-catalogo-acervo-kits.md)
 - [ETAPA 7 — Financeiro Base (Contas, Fluxo, Receber/Pagar, Juros, Baixas, Estorno e Implantação)](docs/registro/07-financeiro-base.md)
 - [ETAPA 8 — Estoque, Compras, NF-e e Inventário Patrimonial](docs/registro/08-estoque-compras-patrimonio.md)
+- [ETAPA 9 — Loja: Locação (Agenda, Disponibilidade, Orçamento, Operação e Devolução)](docs/registro/09-locacao-orcamentos-agenda.md)
 

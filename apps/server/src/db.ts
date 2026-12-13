@@ -8,7 +8,7 @@ import {
 } from '@zinc/shared';
 import {ensureDataPaths, type DataPaths} from './paths.js';
 
-export const CURRENT_SCHEMA_VERSION = '0007_etapa8_inventory_assets_purchases';
+export const CURRENT_SCHEMA_VERSION = '0008_etapa9_rentals_quotes_agenda';
 
 export interface DatabaseContext {
   prisma: PrismaClient;
@@ -32,6 +32,7 @@ const INITIAL_SEQUENCES = [
   {id: 'INVENTARIO_EST', prefix: 'INVE-', nextNumber: 1, padding: 5},
   {id: 'COMPRA', prefix: 'CMP-', nextNumber: 1, padding: 6},
   {id: 'CONSUMIVEL', prefix: 'CSM-', nextNumber: 1, padding: 4},
+  {id: 'MANUTENCAO_ACERVO', prefix: 'MNT-', nextNumber: 1, padding: 6},
 ];
 
 const INITIAL_SETTINGS = [
@@ -39,6 +40,9 @@ const INITIAL_SETTINGS = [
   {key: 'auth.lockoutMinutes', value: '15', category: 'security', isSensitive: false},
   {key: 'auth.sessionHours', value: '12', category: 'security', isSensitive: false},
   {key: 'mail.configured', value: 'false', category: 'mail', isSensitive: false},
+  {key: 'rental.provisionalQuoteHoldHours', value: '48', category: 'rental', isSensitive: false},
+  {key: 'rental.requireDepositConfirmation', value: 'true', category: 'rental', isSensitive: false},
+  {key: 'rental.defaultPrepTurnoverHours', value: '12', category: 'rental', isSensitive: false},
 ];
 
 export async function initializeDatabase(customDataDir?: string): Promise<DatabaseContext> {
@@ -1412,6 +1416,308 @@ export async function initializeDatabase(customDataDir?: string): Promise<Databa
   `);
   await prisma.$executeRawUnsafe(
     `CREATE INDEX IF NOT EXISTS "PurchaseReceipt_purchaseOrderId_createdAt_idx" ON "PurchaseReceipt"("purchaseOrderId", "createdAt");`,
+  );
+
+  // ETAPA 9 — Orçamentos, Reservas/Locações, Alocações Físicas, Ocorrências, Cobranças e Manutenção do Acervo
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "RentalQuote" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "code" TEXT NOT NULL UNIQUE,
+      "kind" TEXT NOT NULL DEFAULT 'RENTAL',
+      "status" TEXT NOT NULL DEFAULT 'DRAFT',
+      "customerId" TEXT,
+      "customerName" TEXT NOT NULL,
+      "customerPhone" TEXT,
+      "customerEmail" TEXT,
+      "sellerEmployeeId" TEXT,
+      "sellerName" TEXT,
+      "eventDate" TEXT,
+      "pickupDate" TEXT NOT NULL,
+      "pickupTime" TEXT NOT NULL DEFAULT '09:00',
+      "returnDate" TEXT NOT NULL,
+      "returnTime" TEXT NOT NULL DEFAULT '18:00',
+      "deliveryMode" TEXT NOT NULL DEFAULT 'PICKUP_STORE',
+      "deliveryAddress" TEXT,
+      "eventTheme" TEXT,
+      "provisionalHoldEnabled" BOOLEAN NOT NULL DEFAULT false,
+      "holdExpiresAt" DATETIME,
+      "validUntil" TEXT NOT NULL,
+      "subtotalCents" INTEGER NOT NULL DEFAULT 0,
+      "discountCents" INTEGER NOT NULL DEFAULT 0,
+      "discountReason" TEXT,
+      "serviceFeeCents" INTEGER NOT NULL DEFAULT 0,
+      "totalCents" INTEGER NOT NULL DEFAULT 0,
+      "depositCents" INTEGER NOT NULL DEFAULT 0,
+      "suggestedSignalCents" INTEGER NOT NULL DEFAULT 0,
+      "paymentTerms" TEXT,
+      "notes" TEXT,
+      "lostReason" TEXT,
+      "sentVia" TEXT,
+      "sentAt" DATETIME,
+      "approvedAt" DATETIME,
+      "convertedRentalId" TEXT,
+      "createdByUserId" TEXT,
+      "createdByName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "RentalQuote_customerId_fkey" FOREIGN KEY ("customerId") REFERENCES "Customer" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "RentalQuote_sellerEmployeeId_fkey" FOREIGN KEY ("sellerEmployeeId") REFERENCES "Employee" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalQuote_status_pickupDate_idx" ON "RentalQuote"("status", "pickupDate");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalQuote_customerId_createdAt_idx" ON "RentalQuote"("customerId", "createdAt");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalQuote_provisionalHoldEnabled_holdExpiresAt_idx" ON "RentalQuote"("provisionalHoldEnabled", "holdExpiresAt");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "RentalQuoteItem" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "quoteId" TEXT NOT NULL,
+      "itemType" TEXT NOT NULL,
+      "rentalModelId" TEXT,
+      "kitId" TEXT,
+      "productId" TEXT,
+      "productVariantId" TEXT,
+      "serviceId" TEXT,
+      "code" TEXT NOT NULL,
+      "name" TEXT NOT NULL,
+      "quantity" INTEGER NOT NULL DEFAULT 1,
+      "days" INTEGER NOT NULL DEFAULT 1,
+      "unitPriceCents" INTEGER NOT NULL DEFAULT 0,
+      "discountCents" INTEGER NOT NULL DEFAULT 0,
+      "totalCents" INTEGER NOT NULL DEFAULT 0,
+      "depositCents" INTEGER NOT NULL DEFAULT 0,
+      "photoDataUrl" TEXT,
+      "notes" TEXT,
+      "sortOrder" INTEGER NOT NULL DEFAULT 0,
+      CONSTRAINT "RentalQuoteItem_quoteId_fkey" FOREIGN KEY ("quoteId") REFERENCES "RentalQuote" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+      CONSTRAINT "RentalQuoteItem_rentalModelId_fkey" FOREIGN KEY ("rentalModelId") REFERENCES "RentalModel" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "RentalQuoteItem_kitId_fkey" FOREIGN KEY ("kitId") REFERENCES "Kit" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "RentalQuoteItem_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "RentalQuoteItem_serviceId_fkey" FOREIGN KEY ("serviceId") REFERENCES "DecorationService" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalQuoteItem_quoteId_sortOrder_idx" ON "RentalQuoteItem"("quoteId", "sortOrder");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "RentalOrder" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "code" TEXT NOT NULL UNIQUE,
+      "quoteId" TEXT,
+      "customerId" TEXT NOT NULL,
+      "customerName" TEXT NOT NULL,
+      "customerPhone" TEXT,
+      "sellerEmployeeId" TEXT,
+      "sellerName" TEXT,
+      "contractId" TEXT,
+      "status" TEXT NOT NULL DEFAULT 'RESERVED',
+      "eventDate" TEXT,
+      "pickupDate" TEXT NOT NULL,
+      "pickupTime" TEXT NOT NULL DEFAULT '09:00',
+      "returnDate" TEXT NOT NULL,
+      "returnTime" TEXT NOT NULL DEFAULT '18:00',
+      "actualPickupAt" DATETIME,
+      "actualReturnAt" DATETIME,
+      "inspectedAt" DATETIME,
+      "closedAt" DATETIME,
+      "cancelledAt" DATETIME,
+      "cancellationReason" TEXT,
+      "deliveryMode" TEXT NOT NULL DEFAULT 'PICKUP_STORE',
+      "deliveryAddress" TEXT,
+      "eventTheme" TEXT,
+      "subtotalCents" INTEGER NOT NULL DEFAULT 0,
+      "discountCents" INTEGER NOT NULL DEFAULT 0,
+      "serviceFeeCents" INTEGER NOT NULL DEFAULT 0,
+      "extraChargesCents" INTEGER NOT NULL DEFAULT 0,
+      "totalCents" INTEGER NOT NULL DEFAULT 0,
+      "depositRequiredCents" INTEGER NOT NULL DEFAULT 0,
+      "depositHeldCents" INTEGER NOT NULL DEFAULT 0,
+      "depositDeductedCents" INTEGER NOT NULL DEFAULT 0,
+      "depositReturnedCents" INTEGER NOT NULL DEFAULT 0,
+      "signalRequiredCents" INTEGER NOT NULL DEFAULT 0,
+      "signalPaidCents" INTEGER NOT NULL DEFAULT 0,
+      "signalPaymentMethod" TEXT,
+      "balancePaymentMethod" TEXT,
+      "installmentCount" INTEGER NOT NULL DEFAULT 1,
+      "financeEntryId" TEXT,
+      "extraFinanceEntryId" TEXT,
+      "returnCondition" TEXT,
+      "returnNotes" TEXT,
+      "notes" TEXT,
+      "createdByUserId" TEXT,
+      "createdByName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "RentalOrder_quoteId_fkey" FOREIGN KEY ("quoteId") REFERENCES "RentalQuote" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "RentalOrder_customerId_fkey" FOREIGN KEY ("customerId") REFERENCES "Customer" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+      CONSTRAINT "RentalOrder_sellerEmployeeId_fkey" FOREIGN KEY ("sellerEmployeeId") REFERENCES "Employee" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "RentalOrder_financeEntryId_fkey" FOREIGN KEY ("financeEntryId") REFERENCES "FinanceEntry" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "RentalOrder_extraFinanceEntryId_fkey" FOREIGN KEY ("extraFinanceEntryId") REFERENCES "FinanceEntry" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalOrder_status_pickupDate_returnDate_idx" ON "RentalOrder"("status", "pickupDate", "returnDate");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalOrder_customerId_createdAt_idx" ON "RentalOrder"("customerId", "createdAt");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalOrder_quoteId_idx" ON "RentalOrder"("quoteId");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "RentalOrderItem" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "rentalOrderId" TEXT NOT NULL,
+      "itemType" TEXT NOT NULL,
+      "rentalModelId" TEXT,
+      "kitId" TEXT,
+      "productId" TEXT,
+      "serviceId" TEXT,
+      "code" TEXT NOT NULL,
+      "name" TEXT NOT NULL,
+      "quantity" INTEGER NOT NULL DEFAULT 1,
+      "days" INTEGER NOT NULL DEFAULT 1,
+      "unitPriceCents" INTEGER NOT NULL DEFAULT 0,
+      "discountCents" INTEGER NOT NULL DEFAULT 0,
+      "totalCents" INTEGER NOT NULL DEFAULT 0,
+      "replacementValueCents" INTEGER NOT NULL DEFAULT 0,
+      "lateFeeDailyCents" INTEGER NOT NULL DEFAULT 0,
+      "sortOrder" INTEGER NOT NULL DEFAULT 0,
+      CONSTRAINT "RentalOrderItem_rentalOrderId_fkey" FOREIGN KEY ("rentalOrderId") REFERENCES "RentalOrder" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+      CONSTRAINT "RentalOrderItem_rentalModelId_fkey" FOREIGN KEY ("rentalModelId") REFERENCES "RentalModel" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "RentalOrderItem_kitId_fkey" FOREIGN KEY ("kitId") REFERENCES "Kit" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "RentalOrderItem_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "RentalOrderItem_serviceId_fkey" FOREIGN KEY ("serviceId") REFERENCES "DecorationService" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalOrderItem_rentalOrderId_sortOrder_idx" ON "RentalOrderItem"("rentalOrderId", "sortOrder");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "RentalUnitAllocation" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "rentalOrderId" TEXT NOT NULL,
+      "rentalOrderItemId" TEXT,
+      "rentalUnitId" TEXT NOT NULL,
+      "rentalModelId" TEXT NOT NULL,
+      "unitAssetCode" TEXT NOT NULL,
+      "status" TEXT NOT NULL DEFAULT 'RESERVED',
+      "checkoutCheckedAt" DATETIME,
+      "checkoutByName" TEXT,
+      "checkoutCondition" TEXT,
+      "checkoutNotes" TEXT,
+      "checkoutPhotoDataUrl" TEXT,
+      "returnCheckedAt" DATETIME,
+      "returnByName" TEXT,
+      "returnCondition" TEXT,
+      "returnNotes" TEXT,
+      "returnPhotoDataUrl" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "RentalUnitAllocation_rentalOrderId_fkey" FOREIGN KEY ("rentalOrderId") REFERENCES "RentalOrder" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+      CONSTRAINT "RentalUnitAllocation_rentalUnitId_fkey" FOREIGN KEY ("rentalUnitId") REFERENCES "RentalUnit" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+      CONSTRAINT "RentalUnitAllocation_rentalModelId_fkey" FOREIGN KEY ("rentalModelId") REFERENCES "RentalModel" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalUnitAllocation_rentalOrderId_idx" ON "RentalUnitAllocation"("rentalOrderId");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalUnitAllocation_rentalUnitId_status_idx" ON "RentalUnitAllocation"("rentalUnitId", "status");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalUnitAllocation_rentalModelId_status_idx" ON "RentalUnitAllocation"("rentalModelId", "status");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "RentalOrderEvent" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "rentalOrderId" TEXT NOT NULL,
+      "fromStatus" TEXT,
+      "toStatus" TEXT NOT NULL,
+      "actionLabel" TEXT NOT NULL,
+      "notes" TEXT,
+      "actorUserId" TEXT,
+      "actorName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "RentalOrderEvent_rentalOrderId_fkey" FOREIGN KEY ("rentalOrderId") REFERENCES "RentalOrder" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalOrderEvent_rentalOrderId_createdAt_idx" ON "RentalOrderEvent"("rentalOrderId", "createdAt");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "RentalCharge" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "rentalOrderId" TEXT NOT NULL,
+      "rentalUnitId" TEXT,
+      "chargeType" TEXT NOT NULL,
+      "description" TEXT NOT NULL,
+      "amountCents" INTEGER NOT NULL,
+      "deductedFromDepositCents" INTEGER NOT NULL DEFAULT 0,
+      "receivableBalanceCents" INTEGER NOT NULL DEFAULT 0,
+      "status" TEXT NOT NULL DEFAULT 'PENDING_APPROVAL',
+      "approvedByUserId" TEXT,
+      "approvedByName" TEXT,
+      "approvedAt" DATETIME,
+      "financeEntryId" TEXT,
+      "notes" TEXT,
+      "createdByUserId" TEXT,
+      "createdByName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "RentalCharge_rentalOrderId_fkey" FOREIGN KEY ("rentalOrderId") REFERENCES "RentalOrder" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+      CONSTRAINT "RentalCharge_rentalUnitId_fkey" FOREIGN KEY ("rentalUnitId") REFERENCES "RentalUnit" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "RentalCharge_financeEntryId_fkey" FOREIGN KEY ("financeEntryId") REFERENCES "FinanceEntry" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalCharge_rentalOrderId_status_idx" ON "RentalCharge"("rentalOrderId", "status");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalCharge_status_createdAt_idx" ON "RentalCharge"("status", "createdAt");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "RentalMaintenanceOrder" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "code" TEXT NOT NULL UNIQUE,
+      "rentalUnitId" TEXT NOT NULL,
+      "serviceKind" TEXT NOT NULL DEFAULT 'MAINTENANCE',
+      "status" TEXT NOT NULL DEFAULT 'OPEN',
+      "priority" TEXT NOT NULL DEFAULT 'NORMAL',
+      "description" TEXT NOT NULL,
+      "startDate" TEXT NOT NULL,
+      "expectedEndDate" TEXT,
+      "completedAt" DATETIME,
+      "costCents" INTEGER NOT NULL DEFAULT 0,
+      "providerName" TEXT,
+      "notes" TEXT,
+      "financeEntryId" TEXT,
+      "rentalOrderId" TEXT,
+      "createdByUserId" TEXT,
+      "createdByName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "RentalMaintenanceOrder_rentalUnitId_fkey" FOREIGN KEY ("rentalUnitId") REFERENCES "RentalUnit" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+      CONSTRAINT "RentalMaintenanceOrder_financeEntryId_fkey" FOREIGN KEY ("financeEntryId") REFERENCES "FinanceEntry" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "RentalMaintenanceOrder_rentalOrderId_fkey" FOREIGN KEY ("rentalOrderId") REFERENCES "RentalOrder" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalMaintenanceOrder_rentalUnitId_status_idx" ON "RentalMaintenanceOrder"("rentalUnitId", "status");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "RentalMaintenanceOrder_status_startDate_idx" ON "RentalMaintenanceOrder"("status", "startDate");`,
   );
 
   // Sincronizar catálogo de permissões

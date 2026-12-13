@@ -4,16 +4,22 @@ import {
   AppError,
   applyPercentAdjustmentCents,
   buildRentalQrPayload,
+  buildWhatsAppQuoteUrl,
   calculateAssetDepreciation,
   calculateLateChargesCents,
+  calculateLateReturnFeeCents,
   calculateMarginBpsFromPrices,
   calculateOverdueDays,
+  calculateRentalPeriodDays,
+  calculateRentalPeriodUnitPriceCents,
   calculateReorderSuggestion,
   calculateServiceEstimateCents,
   calculateSuggestedRentalPriceCents,
   calculateSuggestedSalePriceCents,
   computeAbcClassification,
+  computeRentalWindowMs,
   DIAGNOSTIC_COPY_HEADER,
+  doRentalWindowsOverlap,
   encodeCode128Pattern,
   ERROR_CATALOG,
   ErrorCode,
@@ -33,6 +39,7 @@ import {
   generateInstallmentSchedule,
   generateLabelsPdfBytes,
   generateQrMatrix,
+  generateQuotePdfBytes,
   generateTabularReportPdfBytes,
   generateXlsxBytes,
   getEffectiveProductPriceCents,
@@ -50,6 +57,7 @@ import {
   parseXlsxBytes,
   sanitizeDiagnosticText,
   sanitizeRequestBodyForDiagnostic,
+  shiftIsoDateDays,
   splitInstallmentsCents,
   sumCents,
   toUTCISO,
@@ -522,4 +530,128 @@ describe('@zinc/shared - ETAPA 8 patrimônio, depreciação, lotes, ABC, NF-e e 
     expect(new TextDecoder().decode(pdf.slice(0, 8))).toBe('%PDF-1.4');
   });
 });
+
+describe('@zinc/shared - ETAPA 9 locação, disponibilidade, atrasos e PDF de orçamento', () => {
+  it('calcula diárias, pacotes de fim de semana e semana em centavos inteiros', () => {
+    expect(calculateRentalPeriodDays('2026-09-10', '2026-09-12')).toBe(2);
+
+    // Sexta-feira 2026-09-11 a Domingo 2026-09-13 -> aplica pacote fim de semana
+    const weekend = calculateRentalPeriodUnitPriceCents({
+      dailyPriceCents: 10000,
+      weekendPriceCents: 16000,
+      weekPriceCents: 45000,
+      pickupDate: '2026-09-11',
+      returnDate: '2026-09-13',
+    });
+    expect(weekend.appliedTier).toBe('WEEKEND');
+    expect(weekend.unitPriceCents).toBe(16000);
+
+    // 6 dias -> aplica pacote semana
+    const week = calculateRentalPeriodUnitPriceCents({
+      dailyPriceCents: 10000,
+      weekendPriceCents: 16000,
+      weekPriceCents: 42000,
+      pickupDate: '2026-09-14',
+      returnDate: '2026-09-20',
+    });
+    expect(week.appliedTier).toBe('WEEK');
+    expect(week.unitPriceCents).toBe(42000);
+  });
+
+  it('considera tempo de preparo entre locações e não libera item atrasado sem conferência', () => {
+    const first = computeRentalWindowMs({
+      pickupDate: '2026-09-10',
+      pickupTime: '09:00',
+      returnDate: '2026-09-11',
+      returnTime: '18:00',
+      prepTurnoverHours: 12,
+    });
+    // Nova retirada 2h depois da devolução anterior colide com as 12h de preparo
+    const tooSoon = computeRentalWindowMs({
+      pickupDate: '2026-09-11',
+      pickupTime: '20:00',
+      returnDate: '2026-09-12',
+      returnTime: '18:00',
+      prepTurnoverHours: 12,
+    });
+    expect(doRentalWindowsOverlap(first, tooSoon)).toBe(true);
+
+    // Após as 12h de preparo (06:00 do dia seguinte) já está liberado
+    const afterPrep = computeRentalWindowMs({
+      pickupDate: '2026-09-12',
+      pickupTime: '09:00',
+      returnDate: '2026-09-13',
+      returnTime: '18:00',
+      prepTurnoverHours: 12,
+    });
+    expect(doRentalWindowsOverlap(first, afterPrep)).toBe(false);
+
+    // Locação vencida em 2026-09-11 sem conferência até 2026-09-15 continua bloqueando o dia 15
+    const overdueUninspected = computeRentalWindowMs({
+      pickupDate: '2026-09-10',
+      pickupTime: '09:00',
+      returnDate: '2026-09-11',
+      returnTime: '18:00',
+      prepTurnoverHours: 12,
+      isOverdueUninspected: true,
+      referenceTodayIso: '2026-09-15',
+    });
+    const futureBooking = computeRentalWindowMs({
+      pickupDate: '2026-09-15',
+      pickupTime: '10:00',
+      returnDate: '2026-09-16',
+      returnTime: '18:00',
+      prepTurnoverHours: 12,
+    });
+    expect(doRentalWindowsOverlap(overdueUninspected, futureBooking)).toBe(true);
+  });
+
+  it('calcula multa por atraso, desloca datas na Gantt, gera link WhatsApp e PDF 1.4 offline de orçamento', () => {
+    const late = calculateLateReturnFeeCents({
+      expectedReturnDate: '2026-09-10',
+      actualReturnDate: '2026-09-13',
+      items: [{name: 'Arco Romano', quantity: 2, dailyPriceCents: 10000, lateFeeDailyCents: 3500}],
+    });
+    expect(late.lateDays).toBe(3);
+    expect(late.suggestedFeeCents).toBe(21000);
+
+    expect(shiftIsoDateDays('2026-02-28', 2)).toBe('2026-03-02');
+    expect(buildWhatsAppQuoteUrl('(11) 99988-7766', 'Olá ZiNC')).toContain(
+      'https://wa.me/5511999887766?text=',
+    );
+
+    const pdf = generateQuotePdfBytes({
+      companyName: 'ZiNC Decorações & Festas',
+      quoteCode: 'ORC-000001',
+      kindLabel: 'Locação',
+      statusLabel: 'Aprovado',
+      customerName: 'Maria Festas',
+      pickupDate: '2026-09-18',
+      returnDate: '2026-09-20',
+      deliveryModeLabel: 'Retirada na loja',
+      validUntil: '2026-09-17',
+      subtotalCents: 20000,
+      discountCents: 0,
+      serviceFeeCents: 0,
+      totalCents: 20000,
+      depositCents: 15000,
+      suggestedSignalCents: 6000,
+      items: [
+        {
+          code: 'MOD-001',
+          name: 'Arco Romano Dourado',
+          typeLabel: 'Locação',
+          quantity: 1,
+          days: 2,
+          unitPriceCents: 20000,
+          discountCents: 0,
+          totalCents: 20000,
+        },
+      ],
+    });
+    expect(new TextDecoder().decode(pdf.slice(0, 8))).toBe('%PDF-1.4');
+    expect(new TextDecoder('latin1').decode(pdf)).toContain('ORC-000001');
+  });
+});
+
 

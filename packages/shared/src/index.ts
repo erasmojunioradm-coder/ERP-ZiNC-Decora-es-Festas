@@ -11,3 +11,5 @@ export * from './labels-pdf.js';
 export * from './finance.js';
 export * from './inventory.js';
 export * from './reports-pdf.js';
+export * from './rentals.js';
+export * from './quote-pdf.js';

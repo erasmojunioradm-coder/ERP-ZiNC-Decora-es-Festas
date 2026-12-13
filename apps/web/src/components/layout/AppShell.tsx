@@ -1,4 +1,8 @@
+import {useQuery} from '@tanstack/react-query';
 import {useEffect, useState, type ReactNode} from 'react';
+import {useAuth} from '../../context/AuthContext.js';
+import {apiFetch} from '../../lib/api.js';
+import type {OperationalSummaryResponse} from '../rentals/rental-types.js';
 import {CommunicationErrorBanner} from '../diagnostics/CommunicationErrorBanner.js';
 import {GlobalSearchModal} from './GlobalSearchModal.js';
 import {Sidebar} from './Sidebar.js';
@@ -15,8 +19,16 @@ export function AppShell({
   isHealthError?: boolean;
   onRetryConnection?: () => void;
 }) {
+  const {user} = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+
+  const summaryQuery = useQuery({
+    queryKey: ['rental-operational-summary'],
+    enabled: Boolean(user) && serverOnline,
+    refetchInterval: 60_000,
+    queryFn: () => apiFetch<OperationalSummaryResponse>('/api/v1/rentals/operational-summary'),
+  });
 
   useEffect(() => {
     const handleGlobalKey = (e: KeyboardEvent) => {
@@ -29,9 +41,21 @@ export function AppShell({
     return () => window.removeEventListener('keydown', handleGlobalKey);
   }, []);
 
+  const counts = summaryQuery.data?.counts
+    ? {
+        todayPickupsReturns: summaryQuery.data.counts.todayPickupsReturns,
+        overdueReturns: summaryQuery.data.counts.overdueReturns,
+        pendingApprovals: summaryQuery.data.counts.pendingApprovals,
+      }
+    : undefined;
+
   return (
     <div className="flex min-h-screen w-full overflow-x-hidden bg-[var(--zinc-canvas)] text-[var(--zinc-text)]">
-      <Sidebar mobileOpen={mobileMenuOpen} onCloseMobile={() => setMobileMenuOpen(false)} />
+      <Sidebar
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+        counts={counts}
+      />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-x-hidden">
         <TopBar
