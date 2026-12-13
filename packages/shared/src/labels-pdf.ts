@@ -2,9 +2,9 @@ import {encodeCode128Pattern, generateQrMatrix} from './barcodes.js';
 import {formatBRL} from './money.js';
 
 export interface LabelPrintItem {
-  kind: 'PRODUCT_SHELF' | 'RENTAL_ASSET';
-  code: string; // SKU/código de barras ou código de patrimônio (ARC-0001)
-  qrValue?: string; // Conteúdo do QR Code (ex.: ZINC-PAT:ARC-0001 ou SKU)
+  kind: 'PRODUCT_SHELF' | 'RENTAL_ASSET' | 'FIXED_ASSET';
+  code: string; // SKU/código de barras ou código de patrimônio (ARC-0001 / BEM-0001)
+  qrValue?: string; // Conteúdo do QR Code (ex.: ZINC-PAT:ARC-0001 ou ZINC-BEM:BEM-0001)
   title: string;
   subtitle?: string;
   location?: string;
@@ -92,7 +92,11 @@ export function generateLabelsPdfBytes(items: LabelPrintItem[]): Uint8Array {
       ops.push(`${x.toFixed(2)} ${(yTop - 13).toFixed(2)} ${labelW.toFixed(2)} 13 re f Q`);
 
       const headerLabel =
-        item.kind === 'RENTAL_ASSET' ? 'PATRIMONIO LOCACAO' : 'PRATELEIRA / PRODUTO';
+        item.kind === 'RENTAL_ASSET'
+          ? 'PATRIMONIO LOCACAO'
+          : item.kind === 'FIXED_ASSET'
+            ? 'PATRIMONIO LOJA'
+            : 'PRATELEIRA / PRODUTO';
       const companyText = toLatin1Escaped(item.companyName || 'ZiNC Decoracoes & Festas', 24);
       ops.push('BT /F2 6 Tf 1 1 1 rg');
       ops.push(`1 0 0 1 ${(x + 5).toFixed(2)} ${(yTop - 9).toFixed(2)} Tm (${companyText}) Tj`);

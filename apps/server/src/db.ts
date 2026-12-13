@@ -8,7 +8,7 @@ import {
 } from '@zinc/shared';
 import {ensureDataPaths, type DataPaths} from './paths.js';
 
-export const CURRENT_SCHEMA_VERSION = '0006_etapa7_finance_base';
+export const CURRENT_SCHEMA_VERSION = '0007_etapa8_inventory_assets_purchases';
 
 export interface DatabaseContext {
   prisma: PrismaClient;
@@ -27,6 +27,11 @@ const INITIAL_SEQUENCES = [
   {id: 'SERVICO', prefix: 'SRV-', nextNumber: 1, padding: 4},
   {id: 'KIT', prefix: 'KIT-', nextNumber: 1, padding: 4},
   {id: 'FINANCEIRO', prefix: 'FIN-', nextNumber: 1, padding: 6},
+  {id: 'PATRIMONIO_BEM', prefix: 'BEM-', nextNumber: 1, padding: 4},
+  {id: 'INVENTARIO_PAT', prefix: 'INVP-', nextNumber: 1, padding: 5},
+  {id: 'INVENTARIO_EST', prefix: 'INVE-', nextNumber: 1, padding: 5},
+  {id: 'COMPRA', prefix: 'CMP-', nextNumber: 1, padding: 6},
+  {id: 'CONSUMIVEL', prefix: 'CSM-', nextNumber: 1, padding: 4},
 ];
 
 const INITIAL_SETTINGS = [
@@ -1009,6 +1014,404 @@ export async function initializeDatabase(customDataDir?: string): Promise<Databa
   );
   await prisma.$executeRawUnsafe(
     `CREATE INDEX IF NOT EXISTS "FinanceCashMovement_transferGroupId_idx" ON "FinanceCashMovement"("transferGroupId");`,
+  );
+
+  // Migração idempotente de colunas de ponto de reposição e lotes na tabela Product
+  const productCols = (await prisma.$queryRawUnsafe(`PRAGMA table_info("Product");`)) as Array<{
+    name?: string;
+  }>;
+  const productColSet = new Set(productCols.map((c) => c.name));
+  if (!productColSet.has('reorderPointQty')) {
+    await prisma.$executeRawUnsafe(
+      `ALTER TABLE "Product" ADD COLUMN "reorderPointQty" INTEGER NOT NULL DEFAULT 0;`,
+    );
+  }
+  if (!productColSet.has('targetMaxQty')) {
+    await prisma.$executeRawUnsafe(
+      `ALTER TABLE "Product" ADD COLUMN "targetMaxQty" INTEGER NOT NULL DEFAULT 0;`,
+    );
+  }
+  if (!productColSet.has('trackLots')) {
+    await prisma.$executeRawUnsafe(
+      `ALTER TABLE "Product" ADD COLUMN "trackLots" BOOLEAN NOT NULL DEFAULT false;`,
+    );
+  }
+
+  // Tabelas ETAPA 8: Patrimônio de Uso Próprio, Consumíveis, Lotes, Movimentações, Inventário e Compras
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "FixedAsset" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "assetCode" TEXT NOT NULL UNIQUE,
+      "qrCodePayload" TEXT NOT NULL UNIQUE,
+      "description" TEXT NOT NULL,
+      "category" TEXT NOT NULL DEFAULT 'OUTRO',
+      "brand" TEXT,
+      "modelName" TEXT,
+      "serialNumber" TEXT,
+      "photoDataUrl" TEXT,
+      "acquiredAt" TEXT,
+      "supplierId" TEXT,
+      "supplierName" TEXT,
+      "purchaseDocument" TEXT,
+      "acquisitionCostCents" INTEGER NOT NULL DEFAULT 0,
+      "residualValueCents" INTEGER NOT NULL DEFAULT 0,
+      "usefulLifeMonths" INTEGER NOT NULL DEFAULT 60,
+      "depreciationMethod" TEXT NOT NULL DEFAULT 'LINEAR',
+      "depreciationRateBpsAnnual" INTEGER,
+      "location" TEXT NOT NULL DEFAULT 'Loja Principal',
+      "responsibleEmployeeId" TEXT,
+      "responsibleName" TEXT,
+      "conservationState" TEXT NOT NULL DEFAULT 'BOM',
+      "warrantyUntil" TEXT,
+      "warrantyNotes" TEXT,
+      "insurancePolicy" TEXT,
+      "insuranceCompany" TEXT,
+      "insuranceExpiresAt" TEXT,
+      "insuredValueCents" INTEGER,
+      "status" TEXT NOT NULL DEFAULT 'IN_USE',
+      "nextReviewDate" TEXT,
+      "lastInventoryAt" DATETIME,
+      "notes" TEXT,
+      "retiredAt" DATETIME,
+      "retiredReason" TEXT,
+      "approvedByUserId" TEXT,
+      "approvedByName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "FixedAsset_supplierId_fkey" FOREIGN KEY ("supplierId") REFERENCES "Supplier" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "FixedAsset_responsibleEmployeeId_fkey" FOREIGN KEY ("responsibleEmployeeId") REFERENCES "Employee" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FixedAsset_category_status_idx" ON "FixedAsset"("category", "status");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FixedAsset_location_status_idx" ON "FixedAsset"("location", "status");`,
+  );
+  await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "FixedAsset_status_idx" ON "FixedAsset"("status");`);
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "FixedAssetEvent" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "fixedAssetId" TEXT NOT NULL,
+      "eventType" TEXT NOT NULL,
+      "fromLocation" TEXT,
+      "toLocation" TEXT,
+      "fromResponsible" TEXT,
+      "toResponsible" TEXT,
+      "previousStatus" TEXT,
+      "newStatus" TEXT,
+      "previousState" TEXT,
+      "newState" TEXT,
+      "costCents" INTEGER NOT NULL DEFAULT 0,
+      "justification" TEXT,
+      "authorizedByUserId" TEXT,
+      "authorizedByName" TEXT,
+      "actorUserId" TEXT,
+      "actorName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "FixedAssetEvent_fixedAssetId_fkey" FOREIGN KEY ("fixedAssetId") REFERENCES "FixedAsset" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FixedAssetEvent_fixedAssetId_createdAt_idx" ON "FixedAssetEvent"("fixedAssetId", "createdAt");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "FixedAssetInventorySession" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "code" TEXT NOT NULL UNIQUE,
+      "title" TEXT NOT NULL,
+      "locationFilter" TEXT,
+      "responsibleName" TEXT NOT NULL,
+      "referenceDate" TEXT NOT NULL,
+      "status" TEXT NOT NULL DEFAULT 'IN_PROGRESS',
+      "notes" TEXT,
+      "createdByUserId" TEXT,
+      "createdByName" TEXT,
+      "approvedByUserId" TEXT,
+      "approvedByName" TEXT,
+      "approvedAt" DATETIME,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FixedAssetInventorySession_status_createdAt_idx" ON "FixedAssetInventorySession"("status", "createdAt");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "FixedAssetInventoryItem" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "sessionId" TEXT NOT NULL,
+      "fixedAssetId" TEXT,
+      "scannedCode" TEXT NOT NULL,
+      "expectedDescription" TEXT,
+      "expectedLocation" TEXT,
+      "foundLocation" TEXT,
+      "expectedConservation" TEXT,
+      "foundConservation" TEXT,
+      "divergenceType" TEXT NOT NULL DEFAULT 'MATCHED',
+      "isMatched" BOOLEAN NOT NULL DEFAULT true,
+      "resolutionNotes" TEXT,
+      "checkedByUserId" TEXT,
+      "checkedByName" TEXT,
+      "checkedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "FixedAssetInventoryItem_sessionId_fkey" FOREIGN KEY ("sessionId") REFERENCES "FixedAssetInventorySession" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+      CONSTRAINT "FixedAssetInventoryItem_fixedAssetId_fkey" FOREIGN KEY ("fixedAssetId") REFERENCES "FixedAsset" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FixedAssetInventoryItem_sessionId_divergenceType_idx" ON "FixedAssetInventoryItem"("sessionId", "divergenceType");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FixedAssetInventoryItem_fixedAssetId_idx" ON "FixedAssetInventoryItem"("fixedAssetId");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "ConsumableItem" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "sku" TEXT NOT NULL UNIQUE,
+      "barcode" TEXT UNIQUE,
+      "name" TEXT NOT NULL,
+      "categoryLabel" TEXT NOT NULL DEFAULT 'Balões e Produção',
+      "unit" TEXT NOT NULL DEFAULT 'PACOTE',
+      "usageUnit" TEXT NOT NULL DEFAULT 'UNIDADE',
+      "conversionFactor" INTEGER NOT NULL DEFAULT 1,
+      "costCents" INTEGER NOT NULL DEFAULT 0,
+      "currentStockQty" INTEGER NOT NULL DEFAULT 0,
+      "minStockQty" INTEGER NOT NULL DEFAULT 0,
+      "reorderPointQty" INTEGER NOT NULL DEFAULT 0,
+      "targetMaxQty" INTEGER NOT NULL DEFAULT 0,
+      "location" TEXT,
+      "trackLots" BOOLEAN NOT NULL DEFAULT false,
+      "preferredSupplierId" TEXT,
+      "notes" TEXT,
+      "active" BOOLEAN NOT NULL DEFAULT true,
+      "lastMovedAt" DATETIME,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "ConsumableItem_preferredSupplierId_fkey" FOREIGN KEY ("preferredSupplierId") REFERENCES "Supplier" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "ConsumableItem_name_idx" ON "ConsumableItem"("name");`);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "ConsumableItem_active_currentStockQty_idx" ON "ConsumableItem"("active", "currentStockQty");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "InventoryLot" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "itemScope" TEXT NOT NULL,
+      "productId" TEXT,
+      "consumableId" TEXT,
+      "lotCode" TEXT NOT NULL,
+      "expiresAt" TEXT,
+      "initialQty" INTEGER NOT NULL DEFAULT 0,
+      "remainingQty" INTEGER NOT NULL DEFAULT 0,
+      "unitCostCents" INTEGER NOT NULL DEFAULT 0,
+      "location" TEXT,
+      "purchaseOrderId" TEXT,
+      "notes" TEXT,
+      "active" BOOLEAN NOT NULL DEFAULT true,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "InventoryLot_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+      CONSTRAINT "InventoryLot_consumableId_fkey" FOREIGN KEY ("consumableId") REFERENCES "ConsumableItem" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "InventoryLot_itemScope_expiresAt_idx" ON "InventoryLot"("itemScope", "expiresAt");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "InventoryLot_productId_active_idx" ON "InventoryLot"("productId", "active");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "InventoryLot_consumableId_active_idx" ON "InventoryLot"("consumableId", "active");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "StockMovement" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "itemScope" TEXT NOT NULL,
+      "productId" TEXT,
+      "productVariantId" TEXT,
+      "consumableId" TEXT,
+      "lotId" TEXT,
+      "rentalUnitId" TEXT,
+      "movementType" TEXT NOT NULL,
+      "quantityDelta" INTEGER NOT NULL DEFAULT 0,
+      "balanceAfter" INTEGER NOT NULL DEFAULT 0,
+      "unitCostCents" INTEGER NOT NULL DEFAULT 0,
+      "fromLocation" TEXT,
+      "toLocation" TEXT,
+      "reason" TEXT NOT NULL,
+      "documentRef" TEXT,
+      "originType" TEXT NOT NULL DEFAULT 'MANUAL',
+      "originId" TEXT,
+      "actorUserId" TEXT,
+      "actorName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "StockMovement_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+      CONSTRAINT "StockMovement_consumableId_fkey" FOREIGN KEY ("consumableId") REFERENCES "ConsumableItem" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+      CONSTRAINT "StockMovement_lotId_fkey" FOREIGN KEY ("lotId") REFERENCES "InventoryLot" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "StockMovement_rentalUnitId_fkey" FOREIGN KEY ("rentalUnitId") REFERENCES "RentalUnit" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "StockMovement_itemScope_createdAt_idx" ON "StockMovement"("itemScope", "createdAt");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "StockMovement_productId_createdAt_idx" ON "StockMovement"("productId", "createdAt");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "StockMovement_consumableId_createdAt_idx" ON "StockMovement"("consumableId", "createdAt");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "StockMovement_rentalUnitId_createdAt_idx" ON "StockMovement"("rentalUnitId", "createdAt");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "StockInventorySession" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "code" TEXT NOT NULL UNIQUE,
+      "scope" TEXT NOT NULL,
+      "title" TEXT NOT NULL,
+      "locationFilter" TEXT,
+      "isBlindCount" BOOLEAN NOT NULL DEFAULT false,
+      "isOpeningBalance" BOOLEAN NOT NULL DEFAULT false,
+      "status" TEXT NOT NULL DEFAULT 'IN_PROGRESS',
+      "notes" TEXT,
+      "createdByUserId" TEXT,
+      "createdByName" TEXT,
+      "approvedByUserId" TEXT,
+      "approvedByName" TEXT,
+      "approvedAt" DATETIME,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "StockInventorySession_scope_status_createdAt_idx" ON "StockInventorySession"("scope", "status", "createdAt");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "StockInventoryCountLine" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "sessionId" TEXT NOT NULL,
+      "itemScope" TEXT NOT NULL,
+      "productId" TEXT,
+      "productVariantId" TEXT,
+      "consumableId" TEXT,
+      "rentalUnitId" TEXT,
+      "itemCode" TEXT NOT NULL,
+      "itemName" TEXT NOT NULL,
+      "location" TEXT,
+      "expectedQty" INTEGER NOT NULL DEFAULT 0,
+      "countedQty" INTEGER,
+      "recountQty" INTEGER,
+      "divergenceQty" INTEGER NOT NULL DEFAULT 0,
+      "rentalUnitCurrentStatus" TEXT,
+      "rentalBlockReason" TEXT,
+      "notes" TEXT,
+      "countedByUserId" TEXT,
+      "countedByName" TEXT,
+      "countedAt" DATETIME,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "StockInventoryCountLine_sessionId_fkey" FOREIGN KEY ("sessionId") REFERENCES "StockInventorySession" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+      CONSTRAINT "StockInventoryCountLine_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "StockInventoryCountLine_consumableId_fkey" FOREIGN KEY ("consumableId") REFERENCES "ConsumableItem" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "StockInventoryCountLine_rentalUnitId_fkey" FOREIGN KEY ("rentalUnitId") REFERENCES "RentalUnit" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "StockInventoryCountLine_sessionId_itemCode_idx" ON "StockInventoryCountLine"("sessionId", "itemCode");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "PurchaseOrder" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "code" TEXT NOT NULL UNIQUE,
+      "supplierId" TEXT,
+      "supplierName" TEXT NOT NULL,
+      "classification" TEXT NOT NULL DEFAULT 'RESALE_PRODUCT',
+      "status" TEXT NOT NULL DEFAULT 'ORDERED',
+      "orderDate" TEXT NOT NULL,
+      "expectedDeliveryDate" TEXT,
+      "paymentTerms" TEXT,
+      "paymentMethod" TEXT NOT NULL DEFAULT 'BOLETO',
+      "installmentCount" INTEGER NOT NULL DEFAULT 1,
+      "firstDueDate" TEXT,
+      "nfeNumber" TEXT,
+      "nfeSeries" TEXT,
+      "nfeAccessKey" TEXT,
+      "totalCents" INTEGER NOT NULL DEFAULT 0,
+      "notes" TEXT,
+      "financeEntryId" TEXT,
+      "createdByUserId" TEXT,
+      "createdByName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "PurchaseOrder_supplierId_fkey" FOREIGN KEY ("supplierId") REFERENCES "Supplier" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "PurchaseOrder_financeEntryId_fkey" FOREIGN KEY ("financeEntryId") REFERENCES "FinanceEntry" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "PurchaseOrder_status_orderDate_idx" ON "PurchaseOrder"("status", "orderDate");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "PurchaseOrder_classification_createdAt_idx" ON "PurchaseOrder"("classification", "createdAt");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "PurchaseOrderItem" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "purchaseOrderId" TEXT NOT NULL,
+      "classification" TEXT NOT NULL,
+      "productId" TEXT,
+      "consumableId" TEXT,
+      "rentalModelId" TEXT,
+      "fixedAssetCategory" TEXT,
+      "description" TEXT NOT NULL,
+      "skuOrCode" TEXT,
+      "unit" TEXT NOT NULL DEFAULT 'UNIDADE',
+      "orderedQty" INTEGER NOT NULL DEFAULT 1,
+      "receivedQty" INTEGER NOT NULL DEFAULT 0,
+      "unitCostCents" INTEGER NOT NULL DEFAULT 0,
+      "totalCents" INTEGER NOT NULL DEFAULT 0,
+      "targetLocation" TEXT,
+      "lotCode" TEXT,
+      "lotExpiresAt" TEXT,
+      "notes" TEXT,
+      CONSTRAINT "PurchaseOrderItem_purchaseOrderId_fkey" FOREIGN KEY ("purchaseOrderId") REFERENCES "PurchaseOrder" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+      CONSTRAINT "PurchaseOrderItem_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "PurchaseOrderItem_consumableId_fkey" FOREIGN KEY ("consumableId") REFERENCES "ConsumableItem" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "PurchaseOrderItem_rentalModelId_fkey" FOREIGN KEY ("rentalModelId") REFERENCES "RentalModel" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "PurchaseOrderItem_purchaseOrderId_idx" ON "PurchaseOrderItem"("purchaseOrderId");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "PurchaseReceipt" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "purchaseOrderId" TEXT NOT NULL,
+      "receiptDate" TEXT NOT NULL,
+      "invoiceNumber" TEXT,
+      "nfeAccessKey" TEXT,
+      "totalReceivedCents" INTEGER NOT NULL DEFAULT 0,
+      "itemsSummaryJson" TEXT NOT NULL DEFAULT '[]',
+      "financeEntryId" TEXT,
+      "actorUserId" TEXT,
+      "actorName" TEXT,
+      "notes" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "PurchaseReceipt_purchaseOrderId_fkey" FOREIGN KEY ("purchaseOrderId") REFERENCES "PurchaseOrder" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "PurchaseReceipt_purchaseOrderId_createdAt_idx" ON "PurchaseReceipt"("purchaseOrderId", "createdAt");`,
   );
 
   // Sincronizar catálogo de permissões

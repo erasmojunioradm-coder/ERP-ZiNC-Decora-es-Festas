@@ -1,4 +1,4 @@
-import type {PrismaClient} from '@prisma/client';
+import type {Prisma, PrismaClient} from '@prisma/client';
 
 const SENSITIVE_KEYS = new Set([
   'password',
@@ -56,7 +56,10 @@ export interface AuditEntryParams {
   requestId?: string | null;
 }
 
-export async function writeAuditLog(prisma: PrismaClient, params: AuditEntryParams): Promise<void> {
+export async function writeAuditLog(
+  prisma: Prisma.TransactionClient | PrismaClient,
+  params: AuditEntryParams,
+): Promise<void> {
   const beforeJson =
     params.before !== undefined ? JSON.stringify(sanitizeAuditData(params.before)) : null;
   const afterJson =

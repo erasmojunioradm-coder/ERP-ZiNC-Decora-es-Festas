@@ -26,6 +26,7 @@ const ALLOWED_ENTITY_TYPES = new Set([
   'KIT',
   'SERVICE',
   'ASSET',
+  'PURCHASE_ORDER',
   'OTHER',
 ]);
 
@@ -155,7 +156,16 @@ const ENTITY_PERMISSION_MAP: Record<
   },
   KIT: {readAny: ['catalog:view'], writeAny: ['catalog:edit'], label: 'kits'},
   SERVICE: {readAny: ['catalog:view'], writeAny: ['catalog:edit'], label: 'serviços'},
-  ASSET: {readAny: ['assets:view'], writeAny: ['assets:edit'], label: 'patrimônio'},
+  ASSET: {
+    readAny: ['assets:view', 'assets:edit', 'assets:adjust'],
+    writeAny: ['assets:edit', 'assets:adjust'],
+    label: 'patrimônio',
+  },
+  PURCHASE_ORDER: {
+    readAny: ['inventory:view', 'inventory:adjust'],
+    writeAny: ['inventory:adjust'],
+    label: 'pedidos de compra',
+  },
 };
 
 function ensureAttachmentPermission(

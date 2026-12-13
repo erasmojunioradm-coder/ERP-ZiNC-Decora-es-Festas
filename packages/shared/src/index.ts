@@ -9,3 +9,5 @@ export * from './catalog.js';
 export * from './barcodes.js';
 export * from './labels-pdf.js';
 export * from './finance.js';
+export * from './inventory.js';
+export * from './reports-pdf.js';

@@ -1,4 +1,6 @@
+import {useQuery} from '@tanstack/react-query';
 import {
+  AlertTriangle,
   CalendarCheck,
   CalendarClock,
   FileText,
@@ -11,6 +13,7 @@ import {
 } from 'lucide-react';
 import {useNavigate} from 'react-router-dom';
 import {SYSTEM_CONSTANTS, type HealthResponse} from '@zinc/shared';
+import type {InventoryAlertsResponse} from '../components/inventory/inventory-types.js';
 import {MENU_REGISTRY} from '../config/menu-registry.js';
 import {useAuth} from '../context/AuthContext.js';
 import {usePreferences} from '../context/PreferencesContext.js';
@@ -21,6 +24,7 @@ import {
   StatCard,
   StatusBadge,
 } from '../components/ui/index.js';
+import {apiFetch} from '../lib/api.js';
 
 export function HomePage({
   health,
@@ -37,10 +41,22 @@ export function HomePage({
   const {favorites, toggleFavorite} = usePreferences();
   const {user, hasPermission} = useAuth();
 
+  const canSeeAlerts =
+    hasPermission('dashboard:view') ||
+    hasPermission('inventory:view') ||
+    hasPermission('assets:view');
+
+  const alertsQuery = useQuery({
+    queryKey: ['inventory-alerts'],
+    enabled: canSeeAlerts,
+    queryFn: () => apiFetch<InventoryAlertsResponse>('/api/v1/inventory/alerts'),
+  });
+
   const favoriteMenus = MENU_REGISTRY.filter(
     (entry) => favorites.includes(entry.id) && hasPermission(entry.permission),
   );
   const serverOnline = Boolean(health?.ok && health?.dbStatus === 'ok');
+  const alertsData = alertsQuery.data;
 
   const quickActions = [
     {
@@ -151,6 +167,18 @@ export function HomePage({
           onClick={onRefreshHealth}
         />
         <StatCard
+          label="Alertas de Estoque e Patrimônio"
+          value={String(alertsData?.totals.totalAlerts ?? 0)}
+          hint={
+            alertsData && alertsData.totals.totalAlerts > 0
+              ? `${alertsData.totals.lowStockCount} reposição · ${alertsData.totals.lotAlertsCount} validade · ${alertsData.totals.assetAlertsCount} patrimônio`
+              : 'Tudo em dia sem vencimentos próximos'
+          }
+          icon={AlertTriangle}
+          tone={(alertsData?.totals.totalAlerts ?? 0) > 0 ? 'amber' : 'emerald'}
+          onClick={() => navigate('/estoque')}
+        />
+        <StatCard
           label="Retiradas de Hoje"
           value="0"
           hint="Contratos agendados na Etapa 9"
@@ -159,22 +187,116 @@ export function HomePage({
           onClick={() => navigate('/agenda')}
         />
         <StatCard
-          label="Devoluções do Dia"
-          value="0"
-          hint="Conferência física de peças na Etapa 9"
-          icon={CalendarCheck}
-          tone="rose"
-          onClick={() => navigate('/locacoes')}
-        />
-        <StatCard
           label="Encomendas em Produção"
           value="0"
           hint="Pedidos no kanban a partir da Etapa 12"
           icon={FolderKanban}
-          tone="amber"
+          tone="rose"
           onClick={() => navigate('/encomendas')}
         />
       </section>
+
+      {/* Alertas reais de Estoque, Validade e Patrimônio */}
+      {canSeeAlerts && (
+        <SectionCard
+          title="Alertas de Estoque, Validade e Patrimônio"
+          description="Monitoramento automático de itens abaixo do mínimo, lotes perto do vencimento e garantias/seguros patrimoniais."
+          action={
+            <div className="flex flex-wrap gap-2">
+              {hasPermission('inventory:view') && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/estoque')}
+                  className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-violet-700 hover:bg-violet-50 dark:border-slate-700 dark:text-violet-300 cursor-pointer"
+                >
+                  Abrir Estoque & Compras
+                </button>
+              )}
+              {hasPermission('assets:view') && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/patrimonio')}
+                  className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-violet-700 hover:bg-violet-50 dark:border-slate-700 dark:text-violet-300 cursor-pointer"
+                >
+                  Abrir Patrimônio
+                </button>
+              )}
+            </div>
+          }
+        >
+          {!alertsData || alertsData.totals.totalAlerts === 0 ? (
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              Nenhum alerta pendente no momento — estoques mínimos, validades de lotes, garantias e seguros estão sob controle.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-200 dark:divide-slate-800">
+              {alertsData.lowStockAlerts.slice(0, 5).map((item) => (
+                <div
+                  key={`low-${item.id}`}
+                  className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                >
+                  <div>
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      Reposição: {item.code} — {item.name}
+                    </p>
+                    <p className="text-slate-500">
+                      Saldo atual: {item.currentQty} (gatilho {item.triggerQty}) · Sugerido comprar:{' '}
+                      {item.suggestedOrderQty}
+                    </p>
+                  </div>
+                  <StatusBadge label="Estoque abaixo do mínimo" tone="warning" />
+                </div>
+              ))}
+              {alertsData.lotAlerts.slice(0, 5).map((lot) => (
+                <div
+                  key={`lot-${lot.id}`}
+                  className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                >
+                  <div>
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      Lote {lot.lotCode}: {lot.itemCode} — {lot.itemName}
+                    </p>
+                    <p className="text-slate-500">
+                      Validade: {lot.expiresAt} · Restam {lot.remainingQty} unidade(s)
+                    </p>
+                  </div>
+                  <StatusBadge
+                    label={
+                      lot.status === 'EXPIRED'
+                        ? 'Lote vencido'
+                        : `Vence em ${lot.daysRemaining ?? 0} dia(s)`
+                    }
+                    tone={lot.status === 'EXPIRED' ? 'danger' : 'warning'}
+                  />
+                </div>
+              ))}
+              {alertsData.assetAlerts.slice(0, 5).map((asset, i) => (
+                <div
+                  key={`asset-${asset.assetId}-${asset.kind}-${i}`}
+                  className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                >
+                  <div>
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      Patrimônio {asset.assetCode} — {asset.description}
+                    </p>
+                    <p className="text-slate-500">{asset.title}</p>
+                  </div>
+                  <StatusBadge
+                    label={asset.kind === 'INSURANCE' ? 'Seguro' : asset.kind === 'WARRANTY' ? 'Garantia' : asset.kind === 'MAINTENANCE' ? 'Manutenção' : 'Revisão'}
+                    tone={
+                      asset.severity === 'danger'
+                        ? 'danger'
+                        : asset.severity === 'warning'
+                          ? 'warning'
+                          : 'info'
+                    }
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+        </SectionCard>
+      )}
 
       {/* Favoritos fixados pelo usuário */}
       <SectionCard

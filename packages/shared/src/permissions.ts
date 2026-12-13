@@ -220,6 +220,20 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
     label: 'Visualizar patrimônio da loja',
     description: 'Consultar bens de uso próprio da empresa.',
   },
+  {
+    key: 'assets:edit',
+    module: 'Patrimônio',
+    action: 'Editar',
+    label: 'Cadastrar e movimentar patrimônio',
+    description: 'Incluir bens de uso próprio, gerar etiquetas e realizar contagens físicas.',
+  },
+  {
+    key: 'assets:adjust',
+    module: 'Patrimônio',
+    action: 'Aprovar',
+    label: 'Autorizar baixas e ajustes patrimoniais',
+    description: 'Aprovar baixas, perdas, vendas e ajustes críticos do patrimônio da loja.',
+  },
 
   // Operação: Locações, Encomendas e Logística
   {
@@ -445,6 +459,8 @@ export const INITIAL_ROLE_PRESETS: RolePresetDefinition[] = [
       'inventory:view',
       'inventory:adjust',
       'assets:view',
+      'assets:edit',
+      'assets:adjust',
       'rentals:view',
       'rentals:edit',
       'orders:view',
@@ -536,6 +552,7 @@ export const INITIAL_ROLE_PRESETS: RolePresetDefinition[] = [
       'inventory:view',
       'inventory:adjust',
       'assets:view',
+      'assets:edit',
       'rentals:view',
       'rentals:edit',
       'agenda:view',

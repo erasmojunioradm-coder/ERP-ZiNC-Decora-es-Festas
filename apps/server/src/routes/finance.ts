@@ -21,7 +21,6 @@ import {
   type FinanceEntryKind,
   type FinanceEntryOrigin,
   type FinancePaymentMethod,
-  type FinanceRecurrenceType,
 } from '@zinc/shared';
 import {z} from 'zod';
 import {writeAuditLog} from '../security/audit.js';

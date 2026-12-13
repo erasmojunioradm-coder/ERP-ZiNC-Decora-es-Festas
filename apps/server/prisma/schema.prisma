@@ -74,6 +74,7 @@ model Employee {
   updatedAt           DateTime @updatedAt
 
   userAccount User?
+  fixedAssets FixedAsset[]
 }
 
 model Role {
@@ -269,6 +270,7 @@ model Customer {
   phones             CustomerPhone[]
   addresses          CustomerAddress[]
   rentalCustomPrices RentalCustomerPrice[]
+  financeEntries     FinanceEntry[]
 
   @@index([documentNormalized])
   @@index([name])
@@ -351,6 +353,11 @@ model Supplier {
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
+  financeEntries       FinanceEntry[]
+  fixedAssets          FixedAsset[]
+  preferredConsumables ConsumableItem[]
+  purchaseOrders       PurchaseOrder[]
+
   @@index([documentNormalized])
   @@index([name])
 }
@@ -413,7 +420,10 @@ model Product {
   promoStartAt    DateTime?
   promoEndAt      DateTime?
   minStockQty     Int       @default(0)
+  reorderPointQty Int       @default(0)
+  targetMaxQty    Int       @default(0)
   currentStockQty Int       @default(0)
+  trackLots       Boolean   @default(false)
   storeLocation   String?
   ncm             String?
   cest            String?
@@ -428,12 +438,16 @@ model Product {
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
-  category    CatalogCategory? @relation("ProductCategory", fields: [categoryId], references: [id], onDelete: SetNull)
-  subcategory CatalogCategory? @relation("ProductSubcategory", fields: [subcategoryId], references: [id], onDelete: SetNull)
-  barcodes    ProductBarcode[]
-  variants    ProductVariant[]
-  photos      CatalogPhoto[]
-  kitItems    KitItem[]
+  category           CatalogCategory?          @relation("ProductCategory", fields: [categoryId], references: [id], onDelete: SetNull)
+  subcategory        CatalogCategory?          @relation("ProductSubcategory", fields: [subcategoryId], references: [id], onDelete: SetNull)
+  barcodes           ProductBarcode[]
+  variants           ProductVariant[]
+  photos             CatalogPhoto[]
+  kitItems           KitItem[]
+  lots               InventoryLot[]
+  stockMovements     StockMovement[]
+  inventoryLines     StockInventoryCountLine[]
+  purchaseOrderItems PurchaseOrderItem[]
 
   @@index([name])
   @@index([categoryId, active])
@@ -509,8 +523,9 @@ model RentalModel {
   subcategory    CatalogCategory?      @relation("RentalSubcategory", fields: [subcategoryId], references: [id], onDelete: SetNull)
   photos         CatalogPhoto[]
   units          RentalUnit[]
-  customerPrices RentalCustomerPrice[]
-  kitItems       KitItem[]
+  customerPrices     RentalCustomerPrice[]
+  kitItems           KitItem[]
+  purchaseOrderItems PurchaseOrderItem[]
 
   @@index([name])
   @@index([categoryId, active])
@@ -532,8 +547,10 @@ model RentalUnit {
   createdAt            DateTime  @default(now())
   updatedAt            DateTime  @updatedAt
 
-  rentalModel RentalModel       @relation(fields: [rentalModelId], references: [id], onDelete: Cascade)
-  events      RentalUnitEvent[]
+  rentalModel    RentalModel               @relation(fields: [rentalModelId], references: [id], onDelete: Cascade)
+  events         RentalUnitEvent[]
+  stockMovements StockMovement[]
+  inventoryLines StockInventoryCountLine[]
 
   @@index([rentalModelId, status])
   @@index([status, active])
@@ -680,4 +697,523 @@ model CatalogPriceHistory {
   @@index([createdAt])
 }
 
+model FinanceCostCenter {
+  id          String   @id @default(uuid())
+  code        String   @unique
+  name        String
+  description String?
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  entries       FinanceEntry[]
+  cashMovements FinanceCashMovement[]
+
+  @@index([active, name])
+}
+
+model FinanceCategory {
+  id          String   @id @default(uuid())
+  code        String   @unique
+  name        String
+  type        String   @default("EXPENSE")
+  parentId    String?
+  description String?
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  parent        FinanceCategory?      @relation("FinanceCategoryHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
+  children      FinanceCategory[]     @relation("FinanceCategoryHierarchy")
+  entries       FinanceEntry[]
+  cashMovements FinanceCashMovement[]
+
+  @@index([type, active])
+}
+
+model FinanceAccount {
+  id                  String   @id @default(uuid())
+  name                String
+  accountType         String   @default("BANK")
+  bankName            String?
+  agency              String?
+  accountNumber       String?
+  pixKey              String?
+  initialBalanceCents Int      @default(0)
+  balanceCents        Int      @default(0)
+  openingBalanceDate  String?
+  notes               String?
+  isDefault           Boolean  @default(false)
+  active              Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  settlements   FinanceSettlement[]
+  cashMovements FinanceCashMovement[]
+
+  @@index([active, accountType])
+}
+
+model FinanceEntry {
+  id                     String    @id @default(uuid())
+  code                   String    @unique
+  kind                   String
+  origin                 String    @default("MANUAL")
+  originRefId            String?
+  description            String
+  categoryId             String?
+  costCenterId           String?
+  customerId             String?
+  supplierId             String?
+  paymentMethod          String    @default("PIX")
+  totalCents             Int       @default(0)
+  installmentCount       Int       @default(1)
+  recurrence             String    @default("MONTHLY")
+  issueDate              String
+  firstDueDate           String
+  lateFeeBps             Int       @default(200)
+  interestRateBpsMonthly Int       @default(100)
+  notes                  String?
+  cancelledAt            DateTime?
+  createdByUserId        String?
+  createdByName          String?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  category     FinanceCategory?     @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  costCenter   FinanceCostCenter?   @relation(fields: [costCenterId], references: [id], onDelete: SetNull)
+  customer     Customer?            @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  supplier       Supplier?            @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  installments   FinanceInstallment[]
+  purchaseOrders PurchaseOrder[]
+
+  @@index([kind, origin, createdAt])
+  @@index([customerId])
+  @@index([supplierId])
+}
+
+model FinanceInstallment {
+  id                String    @id @default(uuid())
+  entryId           String
+  installmentNumber Int
+  totalInstallments Int
+  dueDate           String
+  amountCents       Int       @default(0)
+  paidCents         Int       @default(0)
+  status            String    @default("OPEN")
+  settledAt         DateTime?
+  notes             String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  entry       FinanceEntry        @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  settlements FinanceSettlement[]
+
+  @@index([entryId, installmentNumber])
+  @@index([status, dueDate])
+}
+
+model FinanceSettlement {
+  id               String    @id @default(uuid())
+  installmentId    String
+  accountId        String
+  paymentMethod    String
+  settledDate      String
+  principalCents   Int       @default(0)
+  interestCents    Int       @default(0)
+  lateFeeCents     Int       @default(0)
+  discountCents    Int       @default(0)
+  totalCents       Int       @default(0)
+  notes            String?
+  reversedAt       DateTime?
+  reversalReason   String?
+  reversedByUserId String?
+  reversedByName   String?
+  actorUserId      String?
+  actorName        String?
+  createdAt        DateTime  @default(now())
+
+  installment   FinanceInstallment    @relation(fields: [installmentId], references: [id], onDelete: Cascade)
+  account       FinanceAccount        @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  cashMovements FinanceCashMovement[]
+
+  @@index([installmentId, createdAt])
+  @@index([accountId, settledDate])
+}
+
+model FinanceCashMovement {
+  id                   String   @id @default(uuid())
+  accountId            String
+  movementType         String
+  direction            String
+  amountCents          Int      @default(0)
+  movementDate         String
+  description          String
+  paymentMethod        String?
+  categoryId           String?
+  costCenterId         String?
+  settlementId         String?
+  transferGroupId      String?
+  counterpartAccountId String?
+  isReversed           Boolean  @default(false)
+  actorUserId          String?
+  actorName            String?
+  createdAt            DateTime @default(now())
+
+  account    FinanceAccount     @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  category   FinanceCategory?   @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  costCenter FinanceCostCenter? @relation(fields: [costCenterId], references: [id], onDelete: SetNull)
+  settlement FinanceSettlement? @relation(fields: [settlementId], references: [id], onDelete: SetNull)
+
+  @@index([accountId, movementDate])
+  @@index([movementDate, direction])
+  @@index([transferGroupId])
+}
+
+model FixedAsset {
+  id                       String    @id @default(uuid())
+  assetCode                String    @unique
+  qrCodePayload            String    @unique
+  description              String
+  category                 String    @default("OUTRO")
+  brand                    String?
+  modelName                String?
+  serialNumber             String?
+  photoDataUrl             String?
+  acquiredAt               String?
+  supplierId               String?
+  supplierName             String?
+  purchaseDocument         String?
+  acquisitionCostCents     Int       @default(0)
+  residualValueCents       Int       @default(0)
+  usefulLifeMonths         Int       @default(60)
+  depreciationMethod       String    @default("LINEAR")
+  depreciationRateBpsAnnual Int?
+  location                 String    @default("Loja Principal")
+  responsibleEmployeeId    String?
+  responsibleName          String?
+  conservationState        String    @default("BOM")
+  warrantyUntil            String?
+  warrantyNotes            String?
+  insurancePolicy          String?
+  insuranceCompany         String?
+  insuranceExpiresAt       String?
+  insuredValueCents        Int?
+  status                   String    @default("IN_USE")
+  nextReviewDate           String?
+  lastInventoryAt          DateTime?
+  notes                    String?
+  retiredAt                DateTime?
+  retiredReason            String?
+  approvedByUserId         String?
+  approvedByName           String?
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
+
+  supplier       Supplier?                 @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  responsible    Employee?                 @relation(fields: [responsibleEmployeeId], references: [id], onDelete: SetNull)
+  events         FixedAssetEvent[]
+  inventoryItems FixedAssetInventoryItem[]
+
+  @@index([category, status])
+  @@index([location, status])
+  @@index([status])
+}
+
+model FixedAssetEvent {
+  id                 String   @id @default(uuid())
+  fixedAssetId       String
+  eventType          String
+  fromLocation       String?
+  toLocation         String?
+  fromResponsible    String?
+  toResponsible      String?
+  previousStatus     String?
+  newStatus          String?
+  previousState      String?
+  newState           String?
+  costCents          Int      @default(0)
+  justification      String?
+  authorizedByUserId String?
+  authorizedByName   String?
+  actorUserId        String?
+  actorName          String?
+  createdAt          DateTime @default(now())
+
+  fixedAsset FixedAsset @relation(fields: [fixedAssetId], references: [id], onDelete: Cascade)
+
+  @@index([fixedAssetId, createdAt])
+}
+
+model FixedAssetInventorySession {
+  id               String    @id @default(uuid())
+  code             String    @unique
+  title            String
+  locationFilter   String?
+  responsibleName  String
+  referenceDate    String
+  status           String    @default("IN_PROGRESS")
+  notes            String?
+  createdByUserId  String?
+  createdByName    String?
+  approvedByUserId String?
+  approvedByName   String?
+  approvedAt       DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  items FixedAssetInventoryItem[]
+
+  @@index([status, createdAt])
+}
+
+model FixedAssetInventoryItem {
+  id                    String   @id @default(uuid())
+  sessionId             String
+  fixedAssetId          String?
+  scannedCode           String
+  expectedDescription   String?
+  expectedLocation      String?
+  foundLocation         String?
+  expectedConservation  String?
+  foundConservation     String?
+  divergenceType        String   @default("MATCHED")
+  isMatched             Boolean  @default(true)
+  resolutionNotes       String?
+  checkedByUserId       String?
+  checkedByName         String?
+  checkedAt             DateTime @default(now())
+
+  session    FixedAssetInventorySession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  fixedAsset FixedAsset?                @relation(fields: [fixedAssetId], references: [id], onDelete: SetNull)
+
+  @@index([sessionId, divergenceType])
+  @@index([fixedAssetId])
+}
+
+model ConsumableItem {
+  id                  String    @id @default(uuid())
+  sku                 String    @unique
+  barcode             String?   @unique
+  name                String
+  categoryLabel       String    @default("Balões e Produção")
+  unit                String    @default("PACOTE")
+  usageUnit           String    @default("UNIDADE")
+  conversionFactor    Int       @default(1)
+  costCents           Int       @default(0)
+  currentStockQty     Int       @default(0)
+  minStockQty         Int       @default(0)
+  reorderPointQty     Int       @default(0)
+  targetMaxQty        Int       @default(0)
+  location            String?
+  trackLots           Boolean   @default(false)
+  preferredSupplierId String?
+  notes               String?
+  active              Boolean   @default(true)
+  lastMovedAt         DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  preferredSupplier  Supplier?                 @relation(fields: [preferredSupplierId], references: [id], onDelete: SetNull)
+  lots               InventoryLot[]
+  stockMovements     StockMovement[]
+  inventoryLines     StockInventoryCountLine[]
+  purchaseOrderItems PurchaseOrderItem[]
+
+  @@index([name])
+  @@index([active, currentStockQty])
+}
+
+model InventoryLot {
+  id              String   @id @default(uuid())
+  itemScope       String
+  productId       String?
+  consumableId    String?
+  lotCode         String
+  expiresAt       String?
+  initialQty      Int      @default(0)
+  remainingQty    Int      @default(0)
+  unitCostCents   Int      @default(0)
+  location        String?
+  purchaseOrderId String?
+  notes           String?
+  active          Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  product        Product?        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  consumable     ConsumableItem? @relation(fields: [consumableId], references: [id], onDelete: Cascade)
+  stockMovements StockMovement[]
+
+  @@index([itemScope, expiresAt])
+  @@index([productId, active])
+  @@index([consumableId, active])
+}
+
+model StockMovement {
+  id               String   @id @default(uuid())
+  itemScope        String
+  productId        String?
+  productVariantId String?
+  consumableId     String?
+  lotId            String?
+  rentalUnitId     String?
+  movementType     String
+  quantityDelta    Int      @default(0)
+  balanceAfter     Int      @default(0)
+  unitCostCents    Int      @default(0)
+  fromLocation     String?
+  toLocation       String?
+  reason           String
+  documentRef      String?
+  originType       String   @default("MANUAL")
+  originId         String?
+  actorUserId      String?
+  actorName        String?
+  createdAt        DateTime @default(now())
+
+  product    Product?        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  consumable ConsumableItem? @relation(fields: [consumableId], references: [id], onDelete: Cascade)
+  lot        InventoryLot?   @relation(fields: [lotId], references: [id], onDelete: SetNull)
+  rentalUnit RentalUnit?     @relation(fields: [rentalUnitId], references: [id], onDelete: Cascade)
+
+  @@index([itemScope, createdAt])
+  @@index([productId, createdAt])
+  @@index([consumableId, createdAt])
+  @@index([rentalUnitId, createdAt])
+}
+
+model StockInventorySession {
+  id               String    @id @default(uuid())
+  code             String    @unique
+  scope            String
+  title            String
+  locationFilter   String?
+  isBlindCount     Boolean   @default(false)
+  isOpeningBalance Boolean   @default(false)
+  status           String    @default("IN_PROGRESS")
+  notes            String?
+  createdByUserId  String?
+  createdByName    String?
+  approvedByUserId String?
+  approvedByName   String?
+  approvedAt       DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  lines StockInventoryCountLine[]
+
+  @@index([scope, status, createdAt])
+}
+
+model StockInventoryCountLine {
+  id                      String    @id @default(uuid())
+  sessionId               String
+  itemScope               String
+  productId               String?
+  productVariantId        String?
+  consumableId            String?
+  rentalUnitId            String?
+  itemCode                String
+  itemName                String
+  location                String?
+  expectedQty             Int       @default(0)
+  countedQty              Int?
+  recountQty              Int?
+  divergenceQty           Int       @default(0)
+  rentalUnitCurrentStatus String?
+  rentalBlockReason       String?
+  notes                   String?
+  countedByUserId         String?
+  countedByName           String?
+  countedAt               DateTime?
+  updatedAt               DateTime  @updatedAt
+
+  session    StockInventorySession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  product    Product?              @relation(fields: [productId], references: [id], onDelete: SetNull)
+  consumable ConsumableItem?       @relation(fields: [consumableId], references: [id], onDelete: SetNull)
+  rentalUnit RentalUnit?           @relation(fields: [rentalUnitId], references: [id], onDelete: SetNull)
+
+  @@index([sessionId, itemCode])
+}
+
+model PurchaseOrder {
+  id                   String   @id @default(uuid())
+  code                 String   @unique
+  supplierId           String?
+  supplierName         String
+  classification       String   @default("RESALE_PRODUCT")
+  status               String   @default("ORDERED")
+  orderDate            String
+  expectedDeliveryDate String?
+  paymentTerms         String?
+  paymentMethod        String   @default("BOLETO")
+  installmentCount     Int      @default(1)
+  firstDueDate         String?
+  nfeNumber            String?
+  nfeSeries            String?
+  nfeAccessKey         String?
+  totalCents           Int      @default(0)
+  notes                String?
+  financeEntryId       String?
+  createdByUserId      String?
+  createdByName        String?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  supplier     Supplier?           @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  financeEntry FinanceEntry?       @relation(fields: [financeEntryId], references: [id], onDelete: SetNull)
+  items        PurchaseOrderItem[]
+  receipts     PurchaseReceipt[]
+
+  @@index([status, orderDate])
+  @@index([classification, createdAt])
+}
+
+model PurchaseOrderItem {
+  id                 String  @id @default(uuid())
+  purchaseOrderId    String
+  classification     String
+  productId          String?
+  consumableId       String?
+  rentalModelId      String?
+  fixedAssetCategory String?
+  description        String
+  skuOrCode          String?
+  unit               String  @default("UNIDADE")
+  orderedQty         Int     @default(1)
+  receivedQty        Int     @default(0)
+  unitCostCents      Int     @default(0)
+  totalCents         Int     @default(0)
+  targetLocation     String?
+  lotCode            String?
+  lotExpiresAt       String?
+  notes              String?
+
+  purchaseOrder PurchaseOrder   @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  product       Product?        @relation(fields: [productId], references: [id], onDelete: SetNull)
+  consumable    ConsumableItem? @relation(fields: [consumableId], references: [id], onDelete: SetNull)
+  rentalModel   RentalModel?    @relation(fields: [rentalModelId], references: [id], onDelete: SetNull)
+
+  @@index([purchaseOrderId])
+}
+
+model PurchaseReceipt {
+  id                 String   @id @default(uuid())
+  purchaseOrderId    String
+  receiptDate        String
+  invoiceNumber      String?
+  nfeAccessKey       String?
+  totalReceivedCents Int      @default(0)
+  itemsSummaryJson   String   @default("[]")
+  financeEntryId     String?
+  actorUserId        String?
+  actorName          String?
+  notes              String?
+  createdAt          DateTime @default(now())
+
+  purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+
+  @@index([purchaseOrderId, createdAt])
+}
 

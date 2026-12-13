@@ -4,16 +4,21 @@ import {
   AppError,
   applyPercentAdjustmentCents,
   buildRentalQrPayload,
+  calculateAssetDepreciation,
   calculateLateChargesCents,
   calculateMarginBpsFromPrices,
   calculateOverdueDays,
+  calculateReorderSuggestion,
   calculateServiceEstimateCents,
   calculateSuggestedRentalPriceCents,
   calculateSuggestedSalePriceCents,
+  computeAbcClassification,
   DIAGNOSTIC_COPY_HEADER,
   encodeCode128Pattern,
   ERROR_CATALOG,
   ErrorCode,
+  evaluateFixedAssetAlerts,
+  evaluateLotExpiration,
   formatBRL,
   formatBpsPercent,
   formatCNPJ,
@@ -28,6 +33,7 @@ import {
   generateInstallmentSchedule,
   generateLabelsPdfBytes,
   generateQrMatrix,
+  generateTabularReportPdfBytes,
   generateXlsxBytes,
   getEffectiveProductPriceCents,
   INITIAL_COST_CENTERS,
@@ -39,6 +45,7 @@ import {
   normalizePhoneDigits,
   parseBRLToCents,
   parseCsvText,
+  parseNfeXml,
   parsePercentToBps,
   parseXlsxBytes,
   sanitizeDiagnosticText,
@@ -405,6 +412,114 @@ describe('@zinc/shared - ETAPA 7 financeiro base (parcelas exatas, recorrências
     ]);
     expect(INITIAL_FINANCE_CATEGORIES.some((c) => c.type === 'REVENUE')).toBe(true);
     expect(INITIAL_FINANCE_CATEGORIES.some((c) => c.type === 'EXPENSE')).toBe(true);
+  });
+});
+
+describe('@zinc/shared - ETAPA 8 patrimônio, depreciação, lotes, ABC, NF-e e relatórios PDF', () => {
+  it('calcula depreciação linear, acelerada e sem depreciação com memória de cálculo demonstrativa', () => {
+    const linear = calculateAssetDepreciation(
+      {
+        acquisitionCostCents: 120000,
+        residualValueCents: 20000,
+        usefulLifeMonths: 50,
+        depreciationMethod: 'LINEAR',
+        acquiredAt: '2026-01-01',
+      },
+      '2026-05-01',
+    );
+    expect(linear.depreciableBaseCents).toBe(100000);
+    expect(linear.monthsElapsed).toBe(5);
+    expect(linear.monthlyQuotaCents).toBe(2000);
+    expect(linear.accumulatedDepreciationCents).toBe(10000);
+    expect(linear.bookValueCents).toBe(110000);
+    expect(linear.memorySteps.length).toBeGreaterThanOrEqual(5);
+    expect(linear.accountingNotice).toContain('contador responsável');
+
+    const accelerated = calculateAssetDepreciation(
+      {
+        acquisitionCostCents: 120000,
+        residualValueCents: 20000,
+        usefulLifeMonths: 50,
+        depreciationMethod: 'ACCELERATED',
+        acquiredAt: '2026-01-01',
+      },
+      '2026-05-01',
+    );
+    expect(accelerated.monthlyQuotaCents).toBe(3000);
+    expect(accelerated.accumulatedDepreciationCents).toBe(15000);
+
+    const none = calculateAssetDepreciation(
+      {
+        acquisitionCostCents: 50000,
+        depreciationMethod: 'NONE',
+        acquiredAt: '2026-01-01',
+      },
+      '2026-05-01',
+    );
+    expect(none.accumulatedDepreciationCents).toBe(0);
+    expect(none.bookValueCents).toBe(50000);
+  });
+
+  it('avalia alertas de patrimônio, validade de lotes, reposição mínima e curva ABC', () => {
+    const alerts = evaluateFixedAssetAlerts(
+      {
+        status: 'MAINTENANCE',
+        warrantyUntil: '2026-06-20',
+        insuranceExpiresAt: '2026-06-05',
+        nextReviewDate: '2026-06-01',
+      },
+      '2026-06-10',
+    );
+    expect(alerts.map((a) => a.kind)).toEqual(
+      expect.arrayContaining(['MAINTENANCE', 'WARRANTY', 'INSURANCE', 'REVIEW']),
+    );
+
+    expect(evaluateLotExpiration('2026-06-01', '2026-06-10').status).toBe('EXPIRED');
+    expect(evaluateLotExpiration('2026-06-25', '2026-06-10', 30).status).toBe('EXPIRING_SOON');
+    expect(evaluateLotExpiration('2026-10-10', '2026-06-10', 30).status).toBe('OK');
+
+    const reorder = calculateReorderSuggestion({
+      currentQty: 8,
+      minQty: 10,
+      reorderPointQty: 12,
+      targetMaxQty: 30,
+    });
+    expect(reorder.needsReorder).toBe(true);
+    expect(reorder.suggestedOrderQty).toBe(22);
+
+    const abc = computeAbcClassification([
+      {id: '1', valueCents: 80000},
+      {id: '2', valueCents: 15000},
+      {id: '3', valueCents: 5000},
+    ]);
+    expect(abc.find((x) => x.id === '1')?.abcClass).toBe('A');
+    expect(abc.find((x) => x.id === '2')?.abcClass).toBe('B');
+    expect(abc.find((x) => x.id === '3')?.abcClass).toBe('C');
+  });
+
+  it('interpreta XML de NF-e offline e gera relatório tabular PDF 1.4 válido', () => {
+    const sampleXml = `
+      <nfeProc><NFe><infNFe Id="NFe35260611222333000181550010000012341000012345">
+        <ide><nNF>1234</nNF><serie>1</serie><dhEmi>2026-06-10T10:00:00-03:00</dhEmi></ide>
+        <emit><CNPJ>11222333000181</CNPJ><xNome>Distribuidora Festas Brasil LTDA</xNome><enderEmit><xMun>São Paulo</xMun><UF>SP</UF></enderEmit></emit>
+        <det nItem="1"><prod><cProd>BAL-260</cProd><cEAN>7891234560001</cEAN><xProd>Balão 260 Branco pct 50</xProd><NCM>95030099</NCM><uCom>PCT</uCom><qCom>10.0000</qCom><vUnCom>18.50</vUnCom><vProd>185.00</vProd></prod></det>
+        <total><ICMSTot><vNF>185.00</vNF></ICMSTot></total>
+      </infNFe></NFe></nfeProc>
+    `;
+    const parsed = parseNfeXml(sampleXml);
+    expect(parsed.invoiceNumber).toBe('1234');
+    expect(parsed.supplierCnpj).toBe('11222333000181');
+    expect(parsed.totalCents).toBe(18500);
+    expect(parsed.items).toHaveLength(1);
+    expect(parsed.items[0]!.unitCostCents).toBe(1850);
+
+    const pdf = generateTabularReportPdfBytes({
+      title: 'Relatorio Patrimonial ZiNC',
+      headers: ['Codigo', 'Descricao', 'Valor Contabil'],
+      rows: [['BEM-0001', 'Impressora Termica Elgin', 'R$ 850,00']],
+      disclaimer: 'Demonstrativo gerencial',
+    });
+    expect(new TextDecoder().decode(pdf.slice(0, 8))).toBe('%PDF-1.4');
   });
 });
 

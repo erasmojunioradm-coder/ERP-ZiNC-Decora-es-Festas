@@ -70,7 +70,7 @@ export function InstallmentDetailAndSettleModal({
     setNotes('');
     setReversingId(null);
     setReverseReason('');
-  }, [installment?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [installment?.id]);
 
   const recalcOnDateOrPrincipal = (nextDate: string, nextPrincipal: number) => {
     if (!installment) return;
