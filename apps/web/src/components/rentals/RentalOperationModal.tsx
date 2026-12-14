@@ -20,6 +20,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  FileSignature,
   Lock,
   ShieldAlert,
   Wrench,
@@ -27,8 +28,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import {useEffect, useState, type ChangeEvent} from 'react';
+import {useNavigate} from 'react-router-dom';
 import {useAuth} from '../../context/AuthContext.js';
 import {apiFetch} from '../../lib/api.js';
+import {ContractFormModal} from '../contracts/ContractFormModal.js';
 import {StatusBadge, useToast} from '../ui/index.js';
 import {
   compressChecklistPhoto,
@@ -55,11 +58,14 @@ export function RentalOperationModal({rentalId, onClose}: RentalOperationModalPr
   const {showToast} = useToast();
   const {user, hasPermission} = useAuth();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
 
   const canOperate =
     Boolean(user?.isOwner) || hasPermission('rentals:edit') || hasPermission('pos:operate');
   const canApproveCharges = Boolean(user?.isOwner) || hasPermission('approvals:manage');
+  const canEditContracts = Boolean(user?.isOwner) || hasPermission('contracts:edit');
 
+  const [contractModalOpen, setContractModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'checklist' | 'charges' | 'timeline'>('checklist');
   const [returnDrafts, setReturnDrafts] = useState<Record<string, ReturnAllocDraft>>({});
   const [actualReturnDate, setActualReturnDate] = useState(todayIsoDateSP());
@@ -337,14 +343,33 @@ export function RentalOperationModal({rentalId, onClose}: RentalOperationModalPr
               </div>
             )}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Fechar operação"
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 cursor-pointer"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            {order && (order.contractId || canEditContracts) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (order.contractId) {
+                    onClose();
+                    navigate(`/contratos?open=${order.contractId}`);
+                  } else {
+                    setContractModalOpen(true);
+                  }
+                }}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 text-xs font-semibold text-violet-700 hover:bg-violet-100 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-300 cursor-pointer"
+              >
+                <FileSignature className="h-3.5 w-3.5" />
+                {order.contractId ? 'Abrir Contrato' : 'Emitir Contrato'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Fechar operação"
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         {order && (
@@ -937,6 +962,17 @@ export function RentalOperationModal({rentalId, onClose}: RentalOperationModalPr
           </>
         )}
       </div>
+
+      <ContractFormModal
+        open={contractModalOpen}
+        onClose={() => setContractModalOpen(false)}
+        initialRentalOrderId={order?.id ?? null}
+        onCreated={(contractId) => {
+          invalidateAll();
+          onClose();
+          navigate(`/contratos?open=${contractId}`);
+        }}
+      />
     </div>
   );
 }

@@ -77,6 +77,7 @@ model Employee {
   fixedAssets  FixedAsset[]
   rentalQuotes RentalQuote[]
   rentalOrders RentalOrder[]
+  posSales     PosSale[]
 }
 
 model Role {
@@ -262,6 +263,7 @@ model Customer {
   origin             String?
   tagsJson           String   @default("[]")
   creditLimitCents   Int      @default(0)
+  creditBalanceCents Int      @default(0)
   status             String   @default("ACTIVE")
   notes              String?
   active             Boolean  @default(true)
@@ -275,6 +277,10 @@ model Customer {
   financeEntries     FinanceEntry[]
   rentalQuotes       RentalQuote[]
   rentalOrders       RentalOrder[]
+  contracts          Contract[]
+  posSales           PosSale[]
+  posSuspendedCarts  PosSuspendedCart[]
+  posSaleReturns     PosSaleReturn[]
 
   @@index([documentNormalized])
   @@index([name])
@@ -764,8 +770,10 @@ model FinanceAccount {
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 
-  settlements   FinanceSettlement[]
-  cashMovements FinanceCashMovement[]
+  settlements      FinanceSettlement[]
+  cashMovements    FinanceCashMovement[]
+  posCashSessions  PosCashSession[]
+  posCashMovements PosCashMovement[]
 
   @@index([active, accountType])
 }
@@ -806,6 +814,8 @@ model FinanceEntry {
   rentalOrdersExtra   RentalOrder[]        @relation("RentalExtraFinance")
   rentalCharges       RentalCharge[]
   rentalMaintenances  RentalMaintenanceOrder[]
+  contracts           Contract[]
+  posSales            PosSale[]
 
   @@index([kind, origin, createdAt])
   @@index([customerId])
@@ -1282,6 +1292,8 @@ model RentalQuote {
   seller       Employee?         @relation(fields: [sellerEmployeeId], references: [id], onDelete: SetNull)
   items        RentalQuoteItem[]
   rentalOrders RentalOrder[]
+  contracts    Contract[]
+  posSales     PosSale[]
 
   @@index([status, pickupDate])
   @@index([customerId, createdAt])
@@ -1377,6 +1389,8 @@ model RentalOrder {
   events            RentalOrderEvent[]
   charges           RentalCharge[]
   maintenanceOrders RentalMaintenanceOrder[]
+  contracts         Contract[]
+  posSales          PosSale[]
 
   @@index([status, pickupDate, returnDate])
   @@index([customerId, createdAt])
@@ -1512,5 +1526,367 @@ model RentalMaintenanceOrder {
   @@index([rentalUnitId, status])
   @@index([status, startDate])
 }
+
+model ContractClause {
+  id        String   @id @default(uuid())
+  code      String   @unique
+  title     String
+  category  String   @default("GENERAL")
+  body      String
+  sortOrder Int      @default(0)
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([category, active])
+}
+
+model ContractTemplate {
+  id           String   @id @default(uuid())
+  code         String   @unique
+  name         String
+  contractType String   @default("RENTAL")
+  description  String?
+  body         String
+  isDefault    Boolean  @default(false)
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  contracts Contract[]
+
+  @@index([contractType, active])
+}
+
+model Contract {
+  id                     String    @id @default(uuid())
+  code                   String    @unique
+  contractType           String    @default("RENTAL")
+  originType             String    @default("DIRECT")
+  status                 String    @default("DRAFT")
+  versionNumber          Int       @default(1)
+  templateId             String?
+  customerId             String
+  quoteId                String?
+  rentalOrderId          String?
+  financeEntryId         String?
+  customOrderId          String?
+  customerName           String
+  customerDocument       String?
+  customerPhone          String?
+  customerEmail          String?
+  customerAddress        String?
+  sellerEmployeeId       String?
+  sellerName             String?
+  eventDate              String?
+  pickupDate             String?
+  pickupTime             String?   @default("09:00")
+  returnDate             String?
+  returnTime             String?   @default("18:00")
+  deliveryMode           String    @default("PICKUP_STORE")
+  deliveryAddress        String?
+  eventTheme             String?
+  itemsJson              String    @default("[]")
+  checklistJson          String    @default("[]")
+  subtotalCents          Int       @default(0)
+  discountCents          Int       @default(0)
+  serviceFeeCents        Int       @default(0)
+  totalCents             Int       @default(0)
+  depositCents           Int       @default(0)
+  signalCents            Int       @default(0)
+  paymentMethod          String    @default("PIX")
+  installmentCount       Int       @default(1)
+  firstDueDate           String?
+  paymentSummary         String?
+  lateFeeRuleText        String?
+  renderedBody           String
+  contentHashSha256      String?
+  sentAt                 DateTime?
+  sentChannel            String?
+  signTokenHash          String?   @unique
+  signCodeHash           String?
+  signTokenExpiresAt     DateTime?
+  signatureMethod        String?
+  signedAt               DateTime?
+  signedIp               String?
+  signedUserAgent        String?
+  signerName             String?
+  signerDocument         String?
+  signatureImageDataUrl  String?
+  physicalAttachmentId   String?
+  physicalAttachmentName String?
+  signedDocumentHash     String?
+  activatedAt            DateTime?
+  completedAt            DateTime?
+  cancelledAt            DateTime?
+  cancellationReason     String?
+  cancellationFeeCents   Int       @default(0)
+  distratoNotes          String?
+  createdByUserId        String?
+  createdByName          String?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  template     ContractTemplate?  @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  customer     Customer           @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  quote        RentalQuote?       @relation(fields: [quoteId], references: [id], onDelete: SetNull)
+  rentalOrder  RentalOrder?       @relation(fields: [rentalOrderId], references: [id], onDelete: SetNull)
+  financeEntry FinanceEntry?      @relation(fields: [financeEntryId], references: [id], onDelete: SetNull)
+  versions     ContractVersion[]
+  addenda      ContractAddendum[]
+  posSales     PosSale[]
+
+  @@index([status, createdAt])
+  @@index([customerId, createdAt])
+  @@index([quoteId])
+  @@index([rentalOrderId])
+  @@index([returnDate, status])
+}
+
+model ContractVersion {
+  id                String   @id @default(uuid())
+  contractId        String
+  versionNumber     Int
+  changeType        String
+  reason            String?
+  renderedBody      String
+  itemsJson         String   @default("[]")
+  totalCents        Int      @default(0)
+  depositCents      Int      @default(0)
+  contentHashSha256 String
+  actorUserId       String?
+  actorName         String?
+  createdAt         DateTime @default(now())
+
+  contract Contract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+
+  @@unique([contractId, versionNumber])
+  @@index([contractId, createdAt])
+}
+
+model ContractAddendum {
+  id                   String   @id @default(uuid())
+  contractId           String
+  code                 String   @unique
+  addendumNumber       Int
+  title                String
+  reason               String
+  previousTotalCents   Int      @default(0)
+  newTotalCents        Int      @default(0)
+  previousDepositCents Int      @default(0)
+  newDepositCents      Int      @default(0)
+  previousPickupDate   String?
+  newPickupDate        String?
+  previousReturnDate   String?
+  newReturnDate        String?
+  deltaItemsJson       String   @default("[]")
+  financeAdjusted      Boolean  @default(false)
+  actorUserId          String?
+  actorName            String?
+  createdAt            DateTime @default(now())
+
+  contract Contract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+
+  @@index([contractId, addendumNumber])
+}
+
+model PosCashSession {
+  id                    String    @id @default(uuid())
+  code                  String    @unique
+  registerName          String    @default("Caixa Balcão 01")
+  accountId             String
+  operatorUserId        String
+  operatorName          String
+  status                String    @default("OPEN")
+  openingFloatCents     Int       @default(0)
+  expectedCashCents     Int       @default(0)
+  countedCashCents      Int       @default(0)
+  expectedBreakdownJson String?
+  countedBreakdownJson  String?
+  differenceCents       Int       @default(0)
+  openingNotes          String?
+  closingNotes          String?
+  closedByUserId        String?
+  closedByName          String?
+  openedAt              DateTime  @default(now())
+  closedAt              DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  account   FinanceAccount    @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  movements PosCashMovement[]
+  sales     PosSale[]
+  returns   PosSaleReturn[]
+
+  @@index([status, openedAt])
+  @@index([accountId, status])
+}
+
+model PosCashMovement {
+  id               String   @id @default(uuid())
+  sessionId        String
+  movementType     String
+  paymentMethod    String   @default("DINHEIRO")
+  amountCents      Int      @default(0)
+  description      String
+  financeAccountId String
+  saleId           String?
+  actorUserId      String?
+  actorName        String?
+  createdAt        DateTime @default(now())
+
+  session        PosCashSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  financeAccount FinanceAccount @relation(fields: [financeAccountId], references: [id], onDelete: Restrict)
+  sale           PosSale?       @relation(fields: [saleId], references: [id], onDelete: SetNull)
+
+  @@index([sessionId, createdAt])
+  @@index([saleId])
+}
+
+model PosSale {
+  id                 String    @id @default(uuid())
+  code               String    @unique
+  status             String    @default("COMPLETED")
+  kind               String    @default("SALE")
+  sessionId          String?
+  customerId         String?
+  customerName       String    @default("Consumidor Balcão")
+  customerDocument   String?
+  customerPhone      String?
+  sellerEmployeeId   String?
+  sellerName         String?
+  quoteId            String?
+  rentalOrderId      String?
+  contractId         String?
+  financeEntryId     String?
+  subtotalCents      Int       @default(0)
+  discountCents      Int       @default(0)
+  totalCents         Int       @default(0)
+  paidCents          Int       @default(0)
+  changeCents        Int       @default(0)
+  creditUsedCents    Int       @default(0)
+  crediarioCents     Int       @default(0)
+  depositCents       Int       @default(0)
+  discountApprovedBy String?
+  cancelledBy        String?
+  cancelReason       String?
+  cancelledAt        DateTime?
+  notes              String?
+  operatorUserId     String?
+  operatorName       String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  session       PosCashSession?   @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  customer      Customer?         @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  seller        Employee?         @relation(fields: [sellerEmployeeId], references: [id], onDelete: SetNull)
+  quote         RentalQuote?      @relation(fields: [quoteId], references: [id], onDelete: SetNull)
+  rentalOrder   RentalOrder?      @relation(fields: [rentalOrderId], references: [id], onDelete: SetNull)
+  contract      Contract?         @relation(fields: [contractId], references: [id], onDelete: SetNull)
+  financeEntry  FinanceEntry?     @relation(fields: [financeEntryId], references: [id], onDelete: SetNull)
+  items         PosSaleItem[]
+  payments      PosSalePayment[]
+  returns       PosSaleReturn[]
+  cashMovements PosCashMovement[]
+
+  @@index([sessionId, createdAt])
+  @@index([customerId, createdAt])
+  @@index([status, createdAt])
+}
+
+model PosSaleItem {
+  id               String  @id @default(uuid())
+  saleId           String
+  itemType         String
+  productId        String?
+  productVariantId String?
+  rentalModelId    String?
+  kitId            String?
+  serviceId        String?
+  code             String
+  name             String
+  variantLabel     String?
+  quantity         Int     @default(1)
+  days             Int     @default(1)
+  unitPriceCents   Int     @default(0)
+  discountCents    Int     @default(0)
+  totalCents       Int     @default(0)
+  returnedQty      Int     @default(0)
+  isRental         Boolean @default(false)
+  photoDataUrl     String?
+  sortOrder        Int     @default(0)
+
+  sale PosSale @relation(fields: [saleId], references: [id], onDelete: Cascade)
+
+  @@index([saleId, sortOrder])
+  @@index([productId])
+}
+
+model PosSalePayment {
+  id            String   @id @default(uuid())
+  saleId        String
+  paymentMethod String
+  providerCode  String   @default("MANUAL")
+  amountCents   Int      @default(0)
+  netAmountCents Int     @default(0)
+  feeCents      Int      @default(0)
+  installments  Int      @default(1)
+  changeCents   Int      @default(0)
+  externalRef   String?
+  status        String   @default("APPROVED")
+  createdAt     DateTime @default(now())
+
+  sale PosSale @relation(fields: [saleId], references: [id], onDelete: Cascade)
+
+  @@index([saleId])
+  @@index([paymentMethod])
+}
+
+model PosSuspendedCart {
+  id                  String   @id @default(uuid())
+  label               String
+  operatorUserId      String?
+  operatorName        String?
+  customerId          String?
+  customerName        String?
+  isRentalMode        Boolean  @default(false)
+  pickupDate          String?
+  pickupTime          String?
+  returnDate          String?
+  returnTime          String?
+  globalDiscountCents Int      @default(0)
+  cartJson            String   @default("[]")
+  notes               String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  customer Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+}
+
+model PosSaleReturn {
+  id               String   @id @default(uuid())
+  code             String   @unique
+  originalSaleId   String
+  sessionId        String?
+  customerId       String?
+  reason           String
+  refundMode       String   @default("STORE_CREDIT")
+  totalRefundCents Int      @default(0)
+  itemsJson        String   @default("[]")
+  actorUserId      String?
+  actorName        String?
+  createdAt        DateTime @default(now())
+
+  originalSale PosSale         @relation(fields: [originalSaleId], references: [id], onDelete: Cascade)
+  session      PosCashSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  customer     Customer?       @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  @@index([originalSaleId, createdAt])
+  @@index([customerId, createdAt])
+}
+
+
 
 

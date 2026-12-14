@@ -85,6 +85,7 @@ interface CustomerRow {
   origin: string | null;
   tags: string[];
   creditLimitCents: number;
+  creditBalanceCents?: number;
   status: CustomerStatus;
   notes: string | null;
   active: boolean;
@@ -98,6 +99,7 @@ interface CustomerRow {
 
 interface CustomerHistoryResponse {
   customerId: string;
+  creditBalanceCents?: number;
   summary: {
     totalSpentCents: number;
     pendingCents: number;
@@ -110,6 +112,42 @@ interface CustomerHistoryResponse {
     paymentsCount: number;
     attachmentsCount: number;
   };
+  posSales?: Array<{
+    id: string;
+    code: string;
+    kind: string;
+    status: string;
+    totalCents: number;
+    itemsCount: number;
+    createdAt: string;
+  }>;
+  quotes?: Array<{
+    id: string;
+    code: string;
+    status: string;
+    pickupDate: string;
+    returnDate: string;
+    totalCents: number;
+  }>;
+  contracts?: Array<{
+    id: string;
+    code: string;
+    contractType: string;
+    status: string;
+    pickupDate: string | null;
+    returnDate: string | null;
+    totalCents: number;
+    signedAt: string | null;
+  }>;
+  rentals?: Array<{
+    id: string;
+    code: string;
+    status: string;
+    pickupDate: string;
+    returnDate: string;
+    totalCents: number;
+    unitsCount: number;
+  }>;
   auditEvents: Array<{
     id: string;
     action: string;
@@ -606,6 +644,11 @@ export function CustomersPage() {
           <p className="font-semibold text-slate-800 dark:text-slate-200">
             {formatBRL(row.creditLimitCents)}
           </p>
+          {(row.creditBalanceCents ?? 0) > 0 && (
+            <p className="font-semibold text-emerald-700 dark:text-emerald-300">
+              Vale-Troca: {formatBRL(row.creditBalanceCents ?? 0)}
+            </p>
+          )}
           <p className="text-slate-500">{row.origin || 'Origem não informada'}</p>
         </div>
       ),
@@ -1523,6 +1566,16 @@ export function CustomersPage() {
                 <p className="text-xs text-slate-500">
                   {detailCustomer.personType} · {detailCustomer.document || 'Sem CPF/CNPJ'} ·
                   Limite de crédito: {formatBRL(detailCustomer.creditLimitCents)}
+                  {(historyQuery.data?.creditBalanceCents ?? detailCustomer.creditBalanceCents ?? 0) > 0 && (
+                    <span className="ml-2 font-bold text-emerald-700 dark:text-emerald-300">
+                      · Vale-Troca disponível:{' '}
+                      {formatBRL(
+                        historyQuery.data?.creditBalanceCents ??
+                          detailCustomer.creditBalanceCents ??
+                          0,
+                      )}
+                    </span>
+                  )}
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -1694,24 +1747,106 @@ export function CustomersPage() {
                   </div>
 
                   <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                    {[
-                      {title: 'Orçamentos e Contratos', empty: 'Nenhum orçamento ou contrato registrado ainda.'},
-                      {title: 'Compras no Caixa PDV', empty: 'Nenhuma compra no balcão registrada ainda.'},
-                      {title: 'Locações em andamento e concluídas', empty: 'Nenhuma locação vinculada ainda.'},
-                      {title: 'Encomendas e Pagamentos', empty: 'Nenhuma encomenda ou pagamento lançado ainda.'},
-                    ].map((box) => (
-                      <div
-                        key={box.title}
-                        className="rounded-2xl border border-slate-200 p-4 dark:border-slate-800"
-                      >
-                        <h4 className="text-xs font-bold uppercase tracking-wide text-slate-700 dark:text-slate-200">
-                          {box.title}
-                        </h4>
+                    <div className="rounded-2xl border border-slate-200 p-4 dark:border-slate-800">
+                      <h4 className="text-xs font-bold uppercase tracking-wide text-slate-700 dark:text-slate-200">
+                        Orçamentos e Contratos
+                      </h4>
+                      {(historyQuery.data?.contracts?.length ?? 0) === 0 &&
+                      (historyQuery.data?.quotes?.length ?? 0) === 0 ? (
                         <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                          {box.empty}
+                          Nenhum orçamento ou contrato registrado ainda.
                         </p>
-                      </div>
-                    ))}
+                      ) : (
+                        <div className="mt-2 space-y-1.5 text-xs">
+                          {(historyQuery.data?.contracts ?? []).map((c) => (
+                            <div
+                              key={c.id}
+                              className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5 dark:bg-slate-950"
+                            >
+                              <span className="font-semibold text-violet-700 dark:text-violet-300">
+                                {c.code} · {c.status}
+                                {c.signedAt ? ' (Assinado)' : ' (Sem assinatura)'}
+                              </span>
+                              <span className="font-mono tabular-nums">{formatBRL(c.totalCents)}</span>
+                            </div>
+                          ))}
+                          {(historyQuery.data?.quotes ?? []).map((q) => (
+                            <div
+                              key={q.id}
+                              className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5 dark:bg-slate-950"
+                            >
+                              <span className="text-slate-700 dark:text-slate-200">
+                                Orçamento {q.code} · {q.status}
+                              </span>
+                              <span className="font-mono tabular-nums">{formatBRL(q.totalCents)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="rounded-2xl border border-slate-200 p-4 dark:border-slate-800">
+                      <h4 className="text-xs font-bold uppercase tracking-wide text-slate-700 dark:text-slate-200">
+                        Locações em andamento e concluídas
+                      </h4>
+                      {(historyQuery.data?.rentals?.length ?? 0) === 0 ? (
+                        <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                          Nenhuma locação vinculada ainda.
+                        </p>
+                      ) : (
+                        <div className="mt-2 space-y-1.5 text-xs">
+                          {(historyQuery.data?.rentals ?? []).map((r) => (
+                            <div
+                              key={r.id}
+                              className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5 dark:bg-slate-950"
+                            >
+                              <span className="text-slate-700 dark:text-slate-200">
+                                {r.code} ({r.pickupDate} a {r.returnDate}) · {r.status}
+                              </span>
+                              <span className="font-mono tabular-nums">{formatBRL(r.totalCents)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="rounded-2xl border border-slate-200 p-4 dark:border-slate-800">
+                      <h4 className="text-xs font-bold uppercase tracking-wide text-slate-700 dark:text-slate-200">
+                        Compras no Caixa PDV
+                      </h4>
+                      {(historyQuery.data?.posSales?.length ?? 0) === 0 ? (
+                        <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                          Nenhuma compra no balcão registrada ainda.
+                        </p>
+                      ) : (
+                        <div className="mt-2 space-y-1.5 text-xs">
+                          {(historyQuery.data?.posSales ?? []).map((sale) => (
+                            <div
+                              key={sale.id}
+                              className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 dark:bg-slate-950"
+                            >
+                              <span className="text-slate-700 dark:text-slate-200">
+                                <strong>{sale.code}</strong> · {sale.itemsCount} item(ns) ·{' '}
+                                {sale.status === 'CANCELLED' ? 'Cancelada' : 'Concluída'} ·{' '}
+                                {formatDateTimeBR(sale.createdAt)}
+                              </span>
+                              <span className="font-mono font-semibold tabular-nums">
+                                {formatBRL(sale.totalCents)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="rounded-2xl border border-slate-200 p-4 dark:border-slate-800">
+                      <h4 className="text-xs font-bold uppercase tracking-wide text-slate-700 dark:text-slate-200">
+                        Encomendas e Pagamentos
+                      </h4>
+                      <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                        Nenhuma encomenda registrada ainda.
+                      </p>
+                    </div>
                   </div>
 
                   <div className="rounded-2xl border border-slate-200 p-4 dark:border-slate-800">

@@ -1,8 +1,8 @@
 # Pacote Vivo — ERP ZiNC Decorações & Festas
 
 - **Versão atual:** `0.1.0`
-- **Etapa concluída:** ETAPA 9 — Loja: locação (agenda, disponibilidade, orçamento, operação e devolução)
-- **Versão do esquema do banco:** `0008_etapa9_rentals_quotes_agenda` (SQLite WAL)
+- **Etapa concluída:** ETAPA 11 — Loja: Caixa (PDV) estilo supermercado para orçamentos, vendas e aluguéis
+- **Versão do esquema do banco:** `0010_etapa11_pos` (SQLite WAL)
 - **Porta padrão do servidor:** `4320` (`ZINC_PORT`)
 - **Pasta de dados isolada:** `ZINC_DATA_DIR` (padrão `AppData\ZINC-Decoracoes` no Windows e `~/.local/share/ZINC-Decoracoes` no Linux)
 
@@ -19,5 +19,7 @@
 | 7 | Financeiro base: plano de contas simples, centros de custo, contas bancárias/gavetas PDV/carteiras, transferências internas, implantação de saldos iniciais (contas + títulos + importação CSV/XLSX), contas a receber/pagar com rateio exato em centavos, despesa avulsa, multa e juros por atraso, baixa parcial/total, estorno auditado, comprovantes anexados e fluxo de caixa com gráficos 2D semanal/mensal/anual | Concluído |
 | 8 | Inventário patrimonial próprio da loja (ficha, foto, depreciação demonstrativa com memória de cálculo, etiquetas QR, inventário físico, exportação contador/seguro e aprovação auditada), Estoque rigorosamente separado (mercadorias, acervo QR sem auto-liberação de alugados e consumíveis com conversão), Lotes/validade, Inventário cego/inicial, Compras com importação XML NF-e + contas a pagar e alertas na tela inicial | Concluído |
 | 9 | Orçamentos de locação/venda/misto (WhatsApp e PDF offline com fotos), Hold provisório opcional, Motor de disponibilidade com preparo e kits, Conversão em 1 clique, Agenda Mensal/Semanal/Geral/Gantt com drag-and-drop anti-conflito, Fluxo completo de locação, Checklist com foto na saída e devolução, Avarias/Perdas/Multas com aprovação gerencial, Manutenção/Limpeza do acervo e Central Comercial Integrada | Concluído |
-| 10–20 | Próximas etapas do sistema | Pendente |
+| 10 | Contratos exclusivos ZiNC (modelos editáveis, variáveis dinâmicas, biblioteca de cláusulas, aviso jurídico, PDF 1.4 offline com checklist e selo SHA-256, assinatura na tela / link remoto com código / upload físico, ativação integrada de locação + financeiro, aditivos com recálculo anti-conflito, histórico de versões e distrato) | Concluído |
+| 11 | Caixa PDV estilo supermercado (abertura/sangria/suprimento/fechamento cego com relatórios X e Z, scanner com multiplicador e QR, atalhos F1–F11, venda/orçamento/locação no balcão, devolução rápida por QR, pagamentos combinados + Vale-Troca + Crediário, troca/devolução e comprovantes ESC/POS 58/80mm + gaveta e PDF A4/80mm) | Concluído |
+| 12–20 | Próximas etapas do sistema | Pendente |
 

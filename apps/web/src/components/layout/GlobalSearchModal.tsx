@@ -25,25 +25,25 @@ const SCOPE_LABELS: Array<{id: SearchScope; label: string; targetRoute: string; 
     id: 'clientes',
     label: 'Clientes',
     targetRoute: '/clientes',
-    note: 'Cadastro de clientes será ativado na Etapa 5.',
+    note: 'Cadastro completo de clientes PF/PJ, WhatsApp, Vale-Troca, anexos e histórico da ZiNC Decorações & Festas.',
   },
   {
     id: 'produtos',
     label: 'Produtos',
     targetRoute: '/catalogo/produtos',
-    note: 'Catálogo de produtos será ativado na Etapa 6.',
+    note: 'Catálogo de produtos de venda, códigos de barras, variações e etiquetas offline.',
   },
   {
     id: 'acervo',
     label: 'Acervo',
     targetRoute: '/catalogo/acervo',
-    note: 'Acervo de peças de locação será ativado na Etapa 6.',
+    note: 'Acervo de peças de locação com unidades seriadas, QR Code e disponibilidade por data.',
   },
   {
     id: 'contratos',
     label: 'Contratos',
     targetRoute: '/contratos',
-    note: 'Contratos da loja serão ativados na Etapa 10.',
+    note: 'Contratos, assinaturas, aditivos e PDFs offline da ZiNC Decorações & Festas.',
   },
   {
     id: 'encomendas',
@@ -55,7 +55,7 @@ const SCOPE_LABELS: Array<{id: SearchScope; label: string; targetRoute: string; 
     id: 'vendas',
     label: 'Vendas PDV',
     targetRoute: '/pdv',
-    note: 'Histórico de vendas no Caixa PDV será ativado na Etapa 11.',
+    note: 'Caixa PDV estilo supermercado, vendas, locações no balcão, devolução por QR, relatórios X/Z e comprovantes ESC/POS e PDF.',
   },
 ];
 

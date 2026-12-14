@@ -54,6 +54,11 @@ export function HomePage({
     hasPermission('agenda:view') ||
     hasPermission('pos:operate');
 
+  const canSeePosSession =
+    Boolean(user?.isOwner) ||
+    hasPermission('pos:operate') ||
+    hasPermission('sales:view');
+
   const alertsQuery = useQuery({
     queryKey: ['inventory-alerts'],
     enabled: canSeeAlerts,
@@ -66,18 +71,30 @@ export function HomePage({
     queryFn: () => apiFetch<OperationalSummaryResponse>('/api/v1/rentals/operational-summary'),
   });
 
+  const posCurrentSessionQuery = useQuery({
+    queryKey: ['pos-current-session-home'],
+    enabled: canSeePosSession,
+    queryFn: () =>
+      apiFetch<{session: {id: string; code: string; operatorName: string} | null}>(
+        '/api/v1/pos/sessions/current',
+      ),
+  });
+
   const favoriteMenus = MENU_REGISTRY.filter(
     (entry) => favorites.includes(entry.id) && hasPermission(entry.permission),
   );
   const serverOnline = Boolean(health?.ok && health?.dbStatus === 'ok');
   const alertsData = alertsQuery.data;
   const rentalSummary = rentalSummaryQuery.data;
+  const openPosSession = posCurrentSessionQuery.data?.session ?? null;
 
   const quickActions = [
     {
       permission: 'pos:operate',
       title: 'Abrir Caixa PDV',
-      subtitle: 'Vendas, orçamento e locação',
+      subtitle: openPosSession
+        ? `Caixa aberto · ${openPosSession.code} (${openPosSession.operatorName})`
+        : 'Caixa fechado · Clique para abrir',
       icon: ShoppingCart,
       tone: 'violet' as const,
       route: '/pdv',
@@ -222,6 +239,15 @@ export function HomePage({
           description="Retiradas agendadas para hoje, devoluções esperadas, itens em atraso e peças paradas em manutenção ou limpeza."
           action={
             <div className="flex flex-wrap gap-2">
+              {hasPermission('contracts:view') && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/contratos')}
+                  className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-violet-700 hover:bg-violet-50 dark:border-slate-700 dark:text-violet-300 cursor-pointer"
+                >
+                  Contratos ({rentalSummary?.counts.unsignedContracts ?? 0} pendente(s))
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => navigate('/locacoes')}
@@ -243,7 +269,9 @@ export function HomePage({
           (rentalSummary.todayPickups.length === 0 &&
             rentalSummary.todayReturns.length === 0 &&
             rentalSummary.overdueList.length === 0 &&
-            rentalSummary.maintenanceList.length === 0) ? (
+            rentalSummary.maintenanceList.length === 0 &&
+            (rentalSummary.unsignedContracts?.length ?? 0) === 0 &&
+            (rentalSummary.counts.expiringContracts ?? 0) === 0) ? (
             <p className="text-sm text-slate-500 dark:text-slate-400">
               Nenhuma retirada, devolução pendente ou manutenção em aberto hoje.
             </p>
@@ -311,6 +339,43 @@ export function HomePage({
                   <StatusBadge label="Em manutenção / limpeza" tone="warning" />
                 </div>
               ))}
+              {(rentalSummary.unsignedContracts ?? []).slice(0, 4).map((c) => (
+                <div
+                  key={`unsigned-ctr-${c.id}`}
+                  className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                >
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/contratos?open=${c.id}`)}
+                      className="font-semibold text-amber-800 hover:underline dark:text-amber-300 cursor-pointer"
+                    >
+                      Contrato sem assinatura: {c.code} — {c.customerName}
+                    </button>
+                    <p className="text-slate-500">
+                      Retirada/Entrega: {c.pickupDate || 'A definir'}
+                    </p>
+                  </div>
+                  <StatusBadge
+                    label={c.status === 'AWAITING_SIGNATURE' ? 'Aguardando assinatura' : 'Rascunho sem assinatura'}
+                    tone="warning"
+                  />
+                </div>
+              ))}
+              {(rentalSummary.counts.expiringContracts ?? 0) > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/contratos')}
+                      className="font-semibold text-violet-700 hover:underline dark:text-violet-300 cursor-pointer"
+                    >
+                      {rentalSummary.counts.expiringContracts} contrato(s) ativo(s) vencendo nos próximos 7 dias
+                    </button>
+                  </div>
+                  <StatusBadge label="A vencer" tone="info" />
+                </div>
+              )}
             </div>
           )}
         </SectionCard>

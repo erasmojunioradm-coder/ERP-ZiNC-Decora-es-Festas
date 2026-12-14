@@ -193,6 +193,7 @@ function serializeCustomer(
     origin: c.origin,
     tags: parseTagsJson(c.tagsJson),
     creditLimitCents: c.creditLimitCents,
+    creditBalanceCents: c.creditBalanceCents,
     status: c.status,
     notes: c.notes,
     active: c.active,
@@ -466,7 +467,7 @@ export function registerCustomerRoutes(app: FastifyInstance, prisma: PrismaClien
         throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Cliente não encontrado.'});
       }
 
-      const [attachments, auditLogs, quotes, rentals, financeEntries] = await Promise.all([
+      const [attachments, auditLogs, quotes, rentals, financeEntries, contracts, posSales] = await Promise.all([
         prisma.attachment.findMany({
           where: {entityType: 'CUSTOMER', entityId: id},
           orderBy: {createdAt: 'desc'},
@@ -490,6 +491,17 @@ export function registerCustomerRoutes(app: FastifyInstance, prisma: PrismaClien
         prisma.financeEntry.findMany({
           where: {customerId: id, kind: 'RECEIVABLE', cancelledAt: null},
           include: {installments: true},
+          orderBy: {createdAt: 'desc'},
+          take: 50,
+        }),
+        prisma.contract.findMany({
+          where: {customerId: id},
+          orderBy: {createdAt: 'desc'},
+          take: 50,
+        }),
+        prisma.posSale.findMany({
+          where: {customerId: id},
+          include: {items: {select: {id: true, name: true, quantity: true}}},
           orderBy: {createdAt: 'desc'},
           take: 50,
         }),
@@ -531,12 +543,13 @@ export function registerCustomerRoutes(app: FastifyInstance, prisma: PrismaClien
 
       return reply.status(200).send({
         customerId: id,
+        creditBalanceCents: customer.creditBalanceCents,
         summary: {
           totalSpentCents,
           pendingCents,
           quotesCount: quotes.length,
-          contractsCount: rentals.filter((r) => Boolean(r.contractId)).length,
-          posSalesCount: 0,
+          contractsCount: contracts.length,
+          posSalesCount: posSales.filter((s) => s.status !== 'CANCELLED').length,
           rentalsActiveCount,
           rentalsCompletedCount,
           customOrdersCount: 0,
@@ -551,8 +564,25 @@ export function registerCustomerRoutes(app: FastifyInstance, prisma: PrismaClien
           returnDate: q.returnDate,
           totalCents: q.totalCents,
         })),
-        contracts: [],
-        posSales: [],
+        contracts: contracts.map((c) => ({
+          id: c.id,
+          code: c.code,
+          contractType: c.contractType,
+          status: c.status,
+          pickupDate: c.pickupDate,
+          returnDate: c.returnDate,
+          totalCents: c.totalCents,
+          signedAt: c.signedAt?.toISOString() ?? null,
+        })),
+        posSales: posSales.map((s) => ({
+          id: s.id,
+          code: s.code,
+          kind: s.kind,
+          status: s.status,
+          totalCents: s.totalCents,
+          itemsCount: s.items.length,
+          createdAt: s.createdAt.toISOString(),
+        })),
         rentals: rentals.map((r) => ({
           id: r.id,
           code: r.code,

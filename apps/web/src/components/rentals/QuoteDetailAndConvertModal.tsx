@@ -12,14 +12,17 @@ import {
   ArrowRightCircle,
   CheckCircle2,
   Download,
+  FileSignature,
   Mail,
   MessageCircle,
   Package,
   X,
 } from 'lucide-react';
 import {useEffect, useState} from 'react';
+import {useNavigate} from 'react-router-dom';
 import {useAuth} from '../../context/AuthContext.js';
 import {apiFetch} from '../../lib/api.js';
+import {ContractFormModal} from '../contracts/ContractFormModal.js';
 import {StatusBadge, useToast} from '../ui/index.js';
 import {
   downloadQuotePdf,
@@ -42,7 +45,9 @@ export function QuoteDetailAndConvertModal({
   const {showToast} = useToast();
   const {user, hasPermission} = useAuth();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
 
+  const [contractModalOpen, setContractModalOpen] = useState(false);
   const [customerSearch, setCustomerSearch] = useState('');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
   const [signalText, setSignalText] = useState('0,00');
@@ -265,6 +270,17 @@ export function QuoteDetailAndConvertModal({
                   className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-rose-200 px-3 text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:border-rose-900 dark:hover:bg-rose-950/40 cursor-pointer"
                 >
                   Marcar Perdido
+                </button>
+              )}
+
+              {quote.customerId && (Boolean(user?.isOwner) || hasPermission('contracts:edit')) && (
+                <button
+                  type="button"
+                  onClick={() => setContractModalOpen(true)}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3.5 text-xs font-semibold text-violet-700 hover:bg-violet-100 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-300 cursor-pointer"
+                >
+                  <FileSignature className="h-4 w-4" />
+                  Emitir Contrato
                 </button>
               )}
             </div>
@@ -494,6 +510,16 @@ export function QuoteDetailAndConvertModal({
           </div>
         )}
       </div>
+
+      <ContractFormModal
+        open={contractModalOpen}
+        onClose={() => setContractModalOpen(false)}
+        initialQuoteId={quote?.id ?? null}
+        onCreated={(contractId) => {
+          onClose();
+          navigate(`/contratos?open=${contractId}`);
+        }}
+      />
     </div>
   );
 }

@@ -3,13 +3,20 @@ import {
   allocateCents,
   AppError,
   applyPercentAdjustmentCents,
+  buildEscPosCashDrawerKickBytes,
+  buildEscPosReceiptCommands,
   buildRentalQrPayload,
+  buildWhatsAppContractSignUrl,
+  buildWhatsAppPosReceiptUrl,
   buildWhatsAppQuoteUrl,
   calculateAssetDepreciation,
+  calculateCashClosingDiffs,
   calculateLateChargesCents,
   calculateLateReturnFeeCents,
   calculateMarginBpsFromPrices,
   calculateOverdueDays,
+  calculatePosCartTotals,
+  calculatePosPaymentSummary,
   calculateRentalPeriodDays,
   calculateRentalPeriodUnitPriceCents,
   calculateReorderSuggestion,
@@ -18,6 +25,7 @@ import {
   calculateSuggestedSalePriceCents,
   computeAbcClassification,
   computeRentalWindowMs,
+  CONTRACT_LEGAL_REVIEW_NOTICE,
   DIAGNOSTIC_COPY_HEADER,
   doRentalWindowsOverlap,
   encodeCode128Pattern,
@@ -34,26 +42,35 @@ import {
   formatDiagnosticReportMarkdown,
   formatPhoneBR,
   formatRentalAssetCode,
+  formatContractItemsBlock,
+  generateContractPdfBytes,
   generateCsvText,
   generateInstallmentDueDates,
   generateInstallmentSchedule,
   generateLabelsPdfBytes,
+  generatePosReceiptPdfBytes,
+  generatePosReportPdfBytes,
   generateQrMatrix,
   generateQuotePdfBytes,
   generateTabularReportPdfBytes,
   generateXlsxBytes,
   getEffectiveProductPriceCents,
+  INITIAL_CONTRACT_CLAUSES,
+  INITIAL_CONTRACT_TEMPLATES,
   INITIAL_COST_CENTERS,
   INITIAL_FINANCE_CATEGORIES,
+  interpolateContractTemplate,
   isValidCNPJ,
   isValidCPF,
   isValidCpfOrCnpj,
+  ManualPaymentProvider,
   normalizeCategoryPrefix,
   normalizePhoneDigits,
   parseBRLToCents,
   parseCsvText,
   parseNfeXml,
   parsePercentToBps,
+  parsePosScanInput,
   parseXlsxBytes,
   sanitizeDiagnosticText,
   sanitizeRequestBodyForDiagnostic,
@@ -653,5 +670,290 @@ describe('@zinc/shared - ETAPA 9 locação, disponibilidade, atrasos e PDF de or
     expect(new TextDecoder('latin1').decode(pdf)).toContain('ORC-000001');
   });
 });
+
+describe('@zinc/shared - ETAPA 10 contratos, interpolação, aviso jurídico e PDF offline', () => {
+  it('inclui aviso jurídico obrigatório, modelos iniciais ZiNC e interpola variáveis com precisão', () => {
+    expect(CONTRACT_LEGAL_REVIEW_NOTICE.toLowerCase()).toContain('advogado');
+    expect(INITIAL_CONTRACT_CLAUSES.length).toBeGreaterThanOrEqual(7);
+    expect(INITIAL_CONTRACT_TEMPLATES.map((t) => t.contractType)).toEqual([
+      'RENTAL',
+      'CUSTOM_SALE',
+    ]);
+
+    const itemsText = formatContractItemsBlock([
+      {
+        code: 'ARC-01',
+        name: 'Arco Romano Dourado',
+        quantity: 2,
+        days: 3,
+        totalCents: 30000,
+        replacementValueCents: 45000,
+      },
+    ]);
+    expect(itemsText).toContain('2x [ARC-01] Arco Romano Dourado');
+    expect(itemsText).toContain('300,00');
+
+    const rendered = interpolateContractTemplate(
+      'Contrato {{contrato.codigo}} de {{cliente.nome}} ({{empresa.razao_social}}):\n{{itens}}\nTotal {{valor_total}} | Caucao {{caucao}}',
+      {
+        'contrato.codigo': 'CTR-000001',
+        'cliente.nome': 'Juliana Eventos',
+        'empresa.razao_social': 'ZiNC Decorações & Festas LTDA',
+        itens: itemsText,
+        valor_total: 'R$ 300,00',
+        caucao: 'R$ 150,00',
+      },
+    );
+    expect(rendered).toContain('CTR-000001');
+    expect(rendered).toContain('Juliana Eventos');
+    expect(rendered).toContain('R$ 300,00');
+
+    const wa = buildWhatsAppContractSignUrl({
+      phone: '(11) 98888-7777',
+      customerName: 'Juliana Eventos',
+      companyName: 'ZiNC Decorações & Festas',
+      contractCode: 'CTR-000001',
+      signUrl: 'http://127.0.0.1:3000/#/assinar-contrato/tok123',
+      confirmationCode: '482910',
+    });
+    expect(wa).toContain('https://wa.me/5511988887777?text=');
+    expect(decodeURIComponent(wa)).toContain('482910');
+  });
+
+  it('gera PDF 1.4 100% offline de contrato com cláusulas, itens, parcelas, checklist e selo SHA-256', () => {
+    const pdf = generateContractPdfBytes({
+      companyName: 'ZiNC Decorações & Festas',
+      companyLegalName: 'ZiNC Decoracoes e Festas LTDA',
+      companyCnpj: '11.222.333/0001-81',
+      companyPhone: '(11) 99999-0000',
+      companyAddress: 'Av Paulista, 100 - Sao Paulo/SP',
+      companyResponsibleName: 'Dono ZiNC',
+      companyResponsibleCpf: '529.982.247-25',
+      contractCode: 'CTR-000001',
+      versionNumber: 2,
+      contractTypeLabel: 'Locacao de Artigos e Kits',
+      statusLabel: 'Ativo / Assinado',
+      issuedAtDate: '2026-10-15',
+      customerName: 'Juliana Eventos',
+      customerDocument: '529.982.247-25',
+      customerPhone: '(11) 98888-7777',
+      customerEmail: 'juliana@eventos.local',
+      customerAddress: 'Rua das Flores, 120',
+      pickupDate: '2026-10-18',
+      pickupTime: '09:00',
+      returnDate: '2026-10-20',
+      returnTime: '18:00',
+      deliveryModeLabel: 'Retirada na loja',
+      totalCents: 30000,
+      depositCents: 15000,
+      signalCents: 10000,
+      paymentSummary: 'PIX sinal R$ 100,00 + 2x R$ 100,00',
+      renderedBody: 'CONTRATO DE LOCACAO - CTR-000001\n\n1. OBJETO\nArcos decorativos completos.',
+      items: [
+        {
+          code: 'ARC-01',
+          name: 'Arco Romano Dourado',
+          typeLabel: 'Locacao',
+          quantity: 1,
+          days: 2,
+          unitPriceCents: 30000,
+          totalCents: 30000,
+          replacementValueCents: 45000,
+        },
+      ],
+      installments: [
+        {
+          installmentNumber: 1,
+          totalInstallments: 2,
+          dueDate: '2026-10-18',
+          amountCents: 15000,
+          statusLabel: 'Em aberto',
+        },
+      ],
+      checklistLines: ['1x [ARC-01] Arco Romano Dourado — conferido sem avarias.'],
+      signatureInfo: {
+        signed: true,
+        methodLabel: 'Assinatura via link e codigo',
+        signedAtSP: '15/10/2026 14:20:00',
+        signerName: 'Juliana Eventos',
+        signerDocument: '529.982.247-25',
+        signedIp: '127.0.0.1',
+        documentHash: 'abc123def4567890',
+      },
+    });
+
+    expect(new TextDecoder().decode(pdf.slice(0, 8))).toBe('%PDF-1.4');
+    const latin = new TextDecoder('latin1').decode(pdf);
+    expect(latin).toContain('CTR-000001');
+    expect(latin).toContain('abc123def4567890');
+    expect(latin).toContain('Juliana Eventos');
+  });
+});
+
+describe('@zinc/shared - ETAPA 11 caixa PDV, scanner, multi-pagamento, ESC/POS e PDFs offline', () => {
+  it('interpreta scanner 3*codigo e QR patrimonial ZINC-PAT, calcula carrinho, troco e fechamento cego', async () => {
+    expect(parsePosScanInput('3*7891234560001')).toEqual({
+      raw: '3*7891234560001',
+      query: '7891234560001',
+      quantity: 3,
+      isQuantityMultiplier: true,
+      isQrPatrimony: false,
+      qrPayload: null,
+    });
+    expect(parsePosScanInput('ZINC-PAT:ARC-0001')).toEqual({
+      raw: 'ZINC-PAT:ARC-0001',
+      query: 'ARC-0001',
+      quantity: 1,
+      isQuantityMultiplier: false,
+      isQrPatrimony: true,
+      qrPayload: 'ZINC-PAT:ARC-0001',
+    });
+
+    const totals = calculatePosCartTotals({
+      items: [
+        {itemType: 'PRODUCT', quantity: 3, unitPriceCents: 2000, discountCents: 500},
+        {itemType: 'RENTAL_MODEL', quantity: 1, unitPriceCents: 10000, depositUnitCents: 15000},
+      ],
+      globalDiscountCents: 1000,
+    });
+    expect(totals.subtotalCents).toBe(16000);
+    expect(totals.totalDiscountCents).toBe(1500);
+    expect(totals.totalCents).toBe(14500);
+    expect(totals.depositSuggestedCents).toBe(15000);
+    expect(totals.derivedKind).toBe('MIXED');
+
+    // Pagamento misto: Pix R$ 45,00 + Dinheiro R$ 150,00 -> troco R$ 50,00
+    const paySummary = calculatePosPaymentSummary({
+      totalCents: totals.totalCents,
+      tenders: [
+        {paymentMethod: 'PIX', amountCents: 4500},
+        {paymentMethod: 'DINHEIRO', amountCents: 15000},
+      ],
+    });
+    expect(paySummary.isFullyCovered).toBe(true);
+    expect(paySummary.changeCents).toBe(5000);
+    expect(paySummary.immediatePaidCents).toBe(14500);
+
+    const closing = calculateCashClosingDiffs({
+      openingFloatCents: 10000,
+      suprimentoCents: 5000,
+      sangriaCents: 2000,
+      cashRefundsCents: 1000,
+      expectedSalesByMethod: {DINHEIRO: 10000, PIX: 4500},
+      countedByMethod: {DINHEIRO: 21500, PIX: 4500},
+    });
+    expect(closing.expectedCashCents).toBe(22000);
+    expect(closing.cashDifferenceCents).toBe(-500);
+    expect(closing.totalDifferenceCents).toBe(-500);
+
+    const provider = new ManualPaymentProvider();
+    const pix = await provider.createPixCharge({
+      amountCents: 4500,
+      description: 'Venda PDV-000001',
+      externalRef: 'PDV-000001',
+    });
+    expect(pix.status).toBe('PAID');
+    const card = await provider.createCardPayment({
+      amountCents: 5000,
+      cardKind: 'CREDIT',
+      installments: 2,
+      description: 'Venda PDV-000001',
+      externalRef: 'PDV-000001',
+    });
+    expect(card.status).toBe('APPROVED');
+  });
+
+  it('gera comandos ESC/POS 58/80mm com pulso de gaveta, WhatsApp e PDFs offline A4, 80mm e X/Z', () => {
+    const receiptInput = {
+      companyName: 'ZiNC Decorações & Festas',
+      companyLegalName: 'ZiNC Decoracoes e Festas LTDA',
+      companyCnpj: '11.222.333/0001-81',
+      companyPhone: '(11) 99999-0000',
+      saleCode: 'PDV-000001',
+      kind: 'SALE' as const,
+      issuedAtLabel: '10/10/2026 15:00',
+      operatorName: 'Operador Caixa',
+      customerName: 'Mariana Eventos',
+      customerPhone: '(11) 98888-7777',
+      items: [
+        {
+          code: 'BAL-50',
+          name: 'Balão Látex Dourado pct 50',
+          typeShortLabel: 'Venda',
+          quantity: 2,
+          unitPriceCents: 2500,
+          discountCents: 0,
+          totalCents: 5000,
+        },
+      ],
+      subtotalCents: 5000,
+      discountCents: 0,
+      totalCents: 5000,
+      paidCents: 5000,
+      changeCents: 0,
+      tenders: [{paymentMethod: 'PIX' as const, amountCents: 5000}],
+    };
+
+    const kick = buildEscPosCashDrawerKickBytes();
+    expect(Array.from(kick)).toEqual([0x1b, 0x70, 0x00, 0x19, 0xfa]);
+
+    const esc58 = buildEscPosReceiptCommands(receiptInput, {
+      paperWidth: '58mm',
+      kickCashDrawer: false,
+    });
+    expect(esc58.columns).toBe(32);
+    expect(esc58.textPreview).toContain('PDV-000001');
+
+    const esc80 = buildEscPosReceiptCommands(receiptInput, {
+      paperWidth: '80mm',
+      kickCashDrawer: true,
+    });
+    expect(esc80.columns).toBe(42);
+    expect(esc80.rawBytes.length).toBeGreaterThan(esc58.rawBytes.length);
+    // Verifica presença do pulso ESC p logo após ESC @ no buffer de 80mm com gaveta
+    expect(Array.from(esc80.rawBytes.slice(2, 7))).toEqual([0x1b, 0x70, 0x00, 0x19, 0xfa]);
+
+    const waUrl = buildWhatsAppPosReceiptUrl(receiptInput);
+    expect(waUrl).toContain('https://wa.me/5511988887777?text=');
+    expect(decodeURIComponent(waUrl)).toContain('PDV-000001');
+
+    const pdfA4 = generatePosReceiptPdfBytes(receiptInput, {format: 'A4'});
+    expect(new TextDecoder().decode(pdfA4.slice(0, 8))).toBe('%PDF-1.4');
+    expect(new TextDecoder('latin1').decode(pdfA4)).toContain('PDV-000001');
+
+    const pdf80 = generatePosReceiptPdfBytes(receiptInput, {format: 'THERMAL_80MM'});
+    expect(new TextDecoder().decode(pdf80.slice(0, 8))).toBe('%PDF-1.4');
+
+    const closingSummary = calculateCashClosingDiffs({
+      openingFloatCents: 10000,
+      suprimentoCents: 0,
+      sangriaCents: 0,
+      cashRefundsCents: 0,
+      expectedSalesByMethod: {PIX: 5000},
+      countedByMethod: {DINHEIRO: 10000, PIX: 5000},
+    });
+    const reportZ = generatePosReportPdfBytes({
+      reportKind: 'Z',
+      companyName: 'ZiNC Decorações & Festas',
+      sessionCode: 'CX-000001',
+      registerName: 'Caixa 01',
+      accountName: 'Gaveta Principal',
+      operatorName: 'Operador Caixa',
+      openedAtLabel: '10/10/2026 09:00',
+      closedAtLabel: '10/10/2026 18:00',
+      generatedAtLabel: '10/10/2026 18:01',
+      salesCount: 1,
+      cancelledCount: 0,
+      returnsCount: 0,
+      grossSalesCents: 5000,
+      discountsCents: 0,
+      netSalesCents: 5000,
+      closingSummary,
+    });
+    expect(new TextDecoder().decode(reportZ.slice(0, 8))).toBe('%PDF-1.4');
+    expect(new TextDecoder('latin1').decode(reportZ)).toContain('CX-000001');
+  });
+});
+
 
 

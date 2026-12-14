@@ -17,7 +17,7 @@ import {HomePage} from './HomePage.js';
 import {ModuleLandingPage} from './ModuleLandingPage.js';
 import {OndeFicaPage} from './OndeFicaPage.js';
 import {PainelIndicadoresPage} from './PainelIndicadoresPage.js';
-import {PosQuickCustomerPreviewPage} from './PosQuickCustomerPreviewPage.js';
+import {CaixaPdvPage} from './pos/CaixaPdvPage.js';
 import {StaffAndSellersPage} from './StaffAndSellersPage.js';
 import {SuppliersPage} from './SuppliersPage.js';
 import {SystemConfigPage, type SystemStatusPayload} from './SystemConfigPage.js';
@@ -35,6 +35,7 @@ import {AgendaPage} from './rentals/AgendaPage.js';
 import {CentralComercialPage} from './rentals/CentralComercialPage.js';
 import {LocacoesPage} from './rentals/LocacoesPage.js';
 import {OrcamentosPage} from './rentals/OrcamentosPage.js';
+import {ContratosPage} from './contracts/ContratosPage.js';
 
 export interface SectionHubProps {
   groupId: MenuGroupId;
@@ -104,13 +105,15 @@ export function SectionHubPage({
       case 'onde-fica':
         return <OndeFicaPage />;
       case 'pdv-caixa':
-        return <PosQuickCustomerPreviewPage />;
+        return <CaixaPdvPage />;
       case 'pdv-orcamentos':
         return <CentralComercialPage />;
       case 'orcamentos':
         return <OrcamentosPage />;
       case 'locacoes':
         return <LocacoesPage />;
+      case 'contratos':
+        return <ContratosPage />;
       case 'agenda-loja':
         return <AgendaPage />;
       case 'clientes':

@@ -16,6 +16,7 @@ export interface QuickCustomerResult {
   tradeName: string | null;
   document: string | null;
   creditLimitCents: number;
+  creditBalanceCents?: number;
   status: CustomerStatus;
   phones: Array<{id: string; phone: string; isWhatsapp: boolean; isPrimary: boolean}>;
   emails: Array<{id: string; email: string; isPrimary: boolean}>;
@@ -100,6 +101,15 @@ export function CustomerQuickSearch({
             <p className="text-xs text-slate-600 dark:text-slate-300">
               {selectedCustomer.document || 'Sem documento'} · Limite de crédito:{' '}
               <strong>{formatBRL(selectedCustomer.creditLimitCents)}</strong>
+              {(selectedCustomer.creditBalanceCents ?? 0) > 0 && (
+                <>
+                  {' '}
+                  · Vale-Troca:{' '}
+                  <strong className="text-emerald-700 dark:text-emerald-300">
+                    {formatBRL(selectedCustomer.creditBalanceCents ?? 0)}
+                  </strong>
+                </>
+              )}
             </p>
           </div>
 

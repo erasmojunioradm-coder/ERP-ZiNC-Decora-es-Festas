@@ -184,6 +184,7 @@ export interface RentalOrderRecord {
   id: string;
   code: string;
   quoteId: string | null;
+  contractId?: string | null;
   quote?: {id: string; code: string} | null;
   customerId: string;
   customerName: string;
@@ -342,7 +343,17 @@ export interface OperationalSummaryResponse {
     overdueReturns: number;
     pendingApprovals: number;
     maintenanceActive: number;
+    unsignedContracts?: number;
+    expiringContracts?: number;
   };
+  unsignedContracts?: Array<{
+    id: string;
+    code: string;
+    customerName: string;
+    status: string;
+    pickupDate: string | null;
+    totalCents: number;
+  }>;
   todayPickups: Array<{
     id: string;
     code: string;

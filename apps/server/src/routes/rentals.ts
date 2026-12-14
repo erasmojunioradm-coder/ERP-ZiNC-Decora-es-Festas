@@ -215,24 +215,44 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
     async (_request, reply) => {
       const todayIso = todayIsoDateSP();
 
-      const [activeOrders, pendingChargesCount, openMaintenance] = await Promise.all([
-        prisma.rentalOrder.findMany({
-          where: {status: {notIn: ['CLOSED', 'CANCELLED']}},
-          include: {allocations: {select: {id: true, unitAssetCode: true, status: true}}},
-          orderBy: [{pickupDate: 'asc'}, {pickupTime: 'asc'}],
-        }),
-        prisma.rentalCharge.count({where: {status: 'PENDING_APPROVAL'}}),
-        prisma.rentalMaintenanceOrder.findMany({
-          where: {status: {in: ['OPEN', 'IN_PROGRESS']}},
-          include: {
-            rentalUnit: {
-              include: {rentalModel: {select: {id: true, name: true, code: true}}},
+      const [activeOrders, pendingChargesCount, openMaintenance, unsignedContracts, expiringContractsCount] =
+        await Promise.all([
+          prisma.rentalOrder.findMany({
+            where: {status: {notIn: ['CLOSED', 'CANCELLED']}},
+            include: {allocations: {select: {id: true, unitAssetCode: true, status: true}}},
+            orderBy: [{pickupDate: 'asc'}, {pickupTime: 'asc'}],
+          }),
+          prisma.rentalCharge.count({where: {status: 'PENDING_APPROVAL'}}),
+          prisma.rentalMaintenanceOrder.findMany({
+            where: {status: {in: ['OPEN', 'IN_PROGRESS']}},
+            include: {
+              rentalUnit: {
+                include: {rentalModel: {select: {id: true, name: true, code: true}}},
+              },
             },
-          },
-          orderBy: {createdAt: 'desc'},
-          take: 25,
-        }),
-      ]);
+            orderBy: {createdAt: 'desc'},
+            take: 25,
+          }),
+          prisma.contract.findMany({
+            where: {status: {in: ['DRAFT', 'AWAITING_SIGNATURE']}},
+            select: {
+              id: true,
+              code: true,
+              customerName: true,
+              status: true,
+              pickupDate: true,
+              totalCents: true,
+            },
+            orderBy: [{pickupDate: 'asc'}, {createdAt: 'desc'}],
+            take: 15,
+          }),
+          prisma.contract.count({
+            where: {
+              status: 'ACTIVE',
+              returnDate: {gte: todayIso, lte: shiftIsoDateDays(todayIso, 7)},
+            },
+          }),
+        ]);
 
       const todayPickups = activeOrders.filter(
         (o) =>
@@ -281,7 +301,10 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
           overdueReturns: overdueList.length,
           pendingApprovals: pendingChargesCount,
           maintenanceActive: openMaintenance.length,
+          unsignedContracts: unsignedContracts.length,
+          expiringContracts: expiringContractsCount,
         },
+        unsignedContracts,
         todayPickups: todayPickups.map((o) => ({
           id: o.id,
           code: o.code,

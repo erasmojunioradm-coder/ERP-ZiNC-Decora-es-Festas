@@ -20,6 +20,7 @@ import {LoginPage, MandatoryPasswordChangePage} from './pages/LoginPage.js';
 import {MyProfilePage} from './pages/MyProfilePage.js';
 import {SectionHubPage} from './pages/SectionHubPage.js';
 import type {SystemStatusPayload} from './pages/SystemConfigPage.js';
+import {PublicContractSignPage} from './pages/contracts/PublicContractSignPage.js';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -93,6 +94,14 @@ function AppRoutes() {
     void healthQuery.refetch();
     void systemQuery.refetch();
   };
+
+  if (location.pathname.startsWith('/assinar-contrato/')) {
+    return (
+      <Routes>
+        <Route path="/assinar-contrato/:token" element={<PublicContractSignPage />} />
+      </Routes>
+    );
+  }
 
   if (isLoading) {
     return (
