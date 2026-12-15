@@ -980,6 +980,7 @@ function serializeContractSummary(
     customerId: string;
     quoteId: string | null;
     rentalOrderId: string | null;
+    customOrderId?: string | null;
     financeEntryId: string | null;
     customerName: string;
     customerDocument: string | null;
@@ -1036,6 +1037,7 @@ function serializeContractSummary(
     customerId: c.customerId,
     quoteId: c.quoteId,
     rentalOrderId: c.rentalOrderId,
+    customOrderId: c.customOrderId ?? null,
     financeEntryId: c.financeEntryId,
     customerName: c.customerName,
     customerDocument: c.customerDocument,
@@ -1640,6 +1642,61 @@ export function registerContractRoutes(
       }));
       subtotalCents = quote.subtotalCents;
       suggestedDepositCents = quote.depositCents;
+    } else if (data.customOrderId) {
+      const customOrder = await prisma.customOrder.findUnique({
+        where: {id: data.customOrderId},
+      });
+      if (!customOrder) {
+        throw new AppError({
+          code: ErrorCode.NOT_FOUND,
+          message: 'Encomenda vinculada não encontrada.',
+        });
+      }
+      originType = 'CUSTOM_ORDER';
+      contractType = 'CUSTOM_SALE';
+      customerId = customerId || customOrder.customerId;
+      existingFinanceEntryId = customOrder.financeEntryId;
+      pickupDate = pickupDate ?? customOrder.dueDate;
+      pickupTime = customOrder.dueTime;
+      returnDate = returnDate ?? customOrder.dueDate;
+      returnTime = customOrder.dueTime;
+      eventDate = eventDate ?? customOrder.dueDate;
+      deliveryMode =
+        (customOrder.deliveryMode as 'PICKUP_STORE' | 'DELIVERY_MOUNT' | 'DELIVERY_ONLY') ||
+        deliveryMode;
+      deliveryAddress = deliveryAddress ?? customOrder.deliveryAddress;
+      eventTheme = eventTheme ?? (customOrder.theme || customOrder.title);
+      discountCents = data.discountCents ?? customOrder.discountCents;
+      serviceFeeCents = data.serviceFeeCents ?? customOrder.extraFeeCents;
+      depositCentsOverride = data.depositCents ?? 0;
+      signalCents = data.signalCents ?? customOrder.signalPaidCents;
+      paymentMethod =
+        (customOrder.paymentMethod as z.infer<typeof paymentMethodSchema>) || paymentMethod;
+      installmentCount = data.installmentCount || customOrder.installmentCount || 1;
+      sellerEmployeeId = sellerEmployeeId ?? customOrder.sellerEmployeeId;
+      sellerName = customOrder.sellerName;
+      subtotalCents = customOrder.subtotalCents;
+      suggestedDepositCents = 0;
+      items = [
+        {
+          itemType: 'CUSTOM',
+          rentalModelId: null,
+          kitId: null,
+          productId: null,
+          serviceId: null,
+          code: customOrder.code,
+          name: customOrder.title,
+          quantity: 1,
+          days: 1,
+          unitPriceCents: customOrder.subtotalCents,
+          discountCents: customOrder.discountCents,
+          totalCents: customOrder.totalCents,
+          depositCents: 0,
+          replacementValueCents: 0,
+          lateFeeDailyCents: 0,
+          photoDataUrl: null,
+        },
+      ];
     } else if (data.items && data.items.length > 0) {
       const resolved = await resolveContractItems(prisma, pickupDate, returnDate, data.items);
       items = resolved.items;
@@ -1648,7 +1705,7 @@ export function registerContractRoutes(
     } else {
       throw new AppError({
         code: ErrorCode.VALIDATION_ERROR,
-        message: 'Vincule um orçamento/locação ou inclua ao menos um item no contrato.',
+        message: 'Vincule um orçamento/locação/encomenda ou inclua ao menos um item no contrato.',
       });
     }
 
@@ -1823,6 +1880,12 @@ export function registerContractRoutes(
       if (rentalOrderId) {
         await tx.rentalOrder.update({
           where: {id: rentalOrderId},
+          data: {contractId: saved.id},
+        });
+      }
+      if (data.customOrderId) {
+        await tx.customOrder.update({
+          where: {id: data.customOrderId},
           data: {contractId: saved.id},
         });
       }

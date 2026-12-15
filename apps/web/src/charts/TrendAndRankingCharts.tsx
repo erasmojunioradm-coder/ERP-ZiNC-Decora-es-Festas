@@ -17,11 +17,13 @@ export function DonutChart2D({
   valueFormatter?: (value: number) => string;
   fileName?: string;
 }) {
+  const safeData = (Array.isArray(data) ? data : []).map((item) => ({
+    ...item,
+    value: Number.isFinite(item?.value) ? Math.max(0, item.value) : 0,
+  }));
   const [hovered, setHovered] = useState<number | null>(null);
-  const total = Math.max(
-    1,
-    data.reduce((sum, item) => sum + item.value, 0),
-  );
+  const rawTotal = safeData.reduce((sum, item) => sum + item.value, 0);
+  const total = Math.max(1, rawTotal);
 
   const cx = 110;
   const cy = 110;
@@ -29,11 +31,12 @@ export function DonutChart2D({
   const innerR = variant === 'donut' ? 48 : 0;
 
   let currentAngle = -Math.PI / 2;
-  const slices = data.map((item, idx) => {
-    const angle = (item.value / total) * Math.PI * 2;
+  const slices = safeData.map((item, idx) => {
+    const rawAngle = (item.value / total) * Math.PI * 2;
+    const angle = rawAngle >= Math.PI * 2 - 0.0001 ? Math.PI * 2 - 0.0001 : rawAngle;
     const startAngle = currentAngle;
     const endAngle = currentAngle + angle;
-    currentAngle = endAngle;
+    currentAngle += rawAngle;
 
     const x1 = cx + r * Math.cos(startAngle);
     const y1 = cy + r * Math.sin(startAngle);
@@ -43,7 +46,9 @@ export function DonutChart2D({
     const largeArc = angle > Math.PI ? 1 : 0;
 
     let pathD: string;
-    if (innerR > 0) {
+    if (angle <= 0) {
+      pathD = '';
+    } else if (innerR > 0) {
       const ix1 = cx + innerR * Math.cos(endAngle);
       const iy1 = cy + innerR * Math.sin(endAngle);
       const ix2 = cx + innerR * Math.cos(startAngle);
@@ -56,7 +61,7 @@ export function DonutChart2D({
     return {
       ...item,
       pathD,
-      pct: Math.round((item.value / total) * 100),
+      pct: rawTotal > 0 ? Math.round((item.value / rawTotal) * 100) : 0,
       color: CHART_PALETTE[idx % CHART_PALETTE.length] ?? '#7C3AED',
     };
   });
@@ -86,19 +91,21 @@ export function DonutChart2D({
             aria-label={title}
             className="h-52 w-52 shrink-0 select-none"
           >
-            {slices.map((slice, idx) => (
-              <path
-                key={slice.label}
-                d={slice.pathD}
-                fill={slice.color}
-                stroke="#FFFFFF"
-                strokeWidth="2"
-                opacity={hovered === null || hovered === idx ? 1 : 0.45}
-                onMouseEnter={() => setHovered(idx)}
-                onMouseLeave={() => setHovered(null)}
-                className="cursor-pointer transition-opacity"
-              />
-            ))}
+            {slices.map((slice, idx) =>
+              slice.pathD ? (
+                <path
+                  key={`${slice.label}-${idx}`}
+                  d={slice.pathD}
+                  fill={slice.color}
+                  stroke="#FFFFFF"
+                  strokeWidth="2"
+                  opacity={hovered === null || hovered === idx ? 1 : 0.45}
+                  onMouseEnter={() => setHovered(idx)}
+                  onMouseLeave={() => setHovered(null)}
+                  className="cursor-pointer transition-opacity"
+                />
+              ) : null,
+            )}
             {variant === 'donut' && (
               <text
                 x={cx}
@@ -110,7 +117,7 @@ export function DonutChart2D({
               >
                 {hovered !== null && slices[hovered]
                   ? `${slices[hovered].pct}%`
-                  : valueFormatter(total)}
+                  : valueFormatter(rawTotal)}
               </text>
             )}
           </svg>
@@ -159,6 +166,10 @@ export function LineChart2D({
   valueFormatter?: (value: number) => string;
   fileName?: string;
 }) {
+  const safeData = (Array.isArray(data) ? data : []).map((d) => ({
+    ...d,
+    value: Number.isFinite(d?.value) ? Math.max(0, d.value) : 0,
+  }));
   const [hovered, setHovered] = useState<number | null>(null);
   const width = 560;
   const height = 230;
@@ -167,11 +178,11 @@ export function LineChart2D({
   const padBottom = 36;
   const plotW = width - padX * 2;
   const plotH = height - padTop - padBottom;
-  const maxVal = Math.max(1, ...data.map((d) => d.value));
+  const maxVal = Math.max(1, ...safeData.map((d) => d.value));
 
-  const coords = data.map((d, idx) => {
+  const coords = safeData.map((d, idx) => {
     const x =
-      data.length <= 1 ? padX + plotW / 2 : padX + (idx / (data.length - 1)) * plotW;
+      safeData.length <= 1 ? padX + plotW / 2 : padX + (idx / (safeData.length - 1)) * plotW;
     const y = padTop + plotH - (d.value / maxVal) * plotH;
     return {...d, x, y};
   });
@@ -193,7 +204,7 @@ export function LineChart2D({
         {key: 'label', label: 'Período'},
         {key: 'value', label: 'Valor', align: 'right'},
       ]}
-      tableRows={data.map((d) => ({
+      tableRows={safeData.map((d) => ({
         label: d.label,
         value: d.formattedValue ?? valueFormatter(d.value),
       }))}
@@ -306,11 +317,16 @@ export function HorizontalRankingChart2D({
   valueFormatter?: (value: number) => string;
   fileName?: string;
 }) {
+  const safeData = (Array.isArray(data) ? data : []).map((d) => ({
+    ...d,
+    value: Number.isFinite(d?.value) ? Math.max(0, d.value) : 0,
+    label: String(d?.label ?? ''),
+  }));
   const [hovered, setHovered] = useState<number | null>(null);
-  const maxVal = Math.max(1, ...data.map((d) => d.value));
+  const maxVal = Math.max(1, ...safeData.map((d) => d.value));
   const rowH = 38;
   const width = 560;
-  const height = Math.max(120, data.length * rowH + 20);
+  const height = Math.max(120, safeData.length * rowH + 20);
   const labelW = 165;
   const valueW = 90;
   const barMaxW = width - labelW - valueW - 24;
@@ -325,7 +341,7 @@ export function HorizontalRankingChart2D({
         {key: 'label', label: 'Item'},
         {key: 'value', label: 'Total', align: 'right'},
       ]}
-      tableRows={data.map((d, idx) => ({
+      tableRows={safeData.map((d, idx) => ({
         rank: `${idx + 1}º`,
         label: d.label,
         value: d.formattedValue ?? valueFormatter(d.value),
@@ -339,13 +355,13 @@ export function HorizontalRankingChart2D({
           aria-label={title}
           className="h-auto w-full select-none"
         >
-          {data.map((item, idx) => {
+          {safeData.map((item, idx) => {
             const y = 14 + idx * rowH;
             const barW = Math.max(8, (item.value / maxVal) * barMaxW);
             const fill = CHART_PALETTE[idx % CHART_PALETTE.length] ?? '#7C3AED';
             return (
               <g
-                key={item.label}
+                key={`${item.label}-${idx}`}
                 onMouseEnter={() => setHovered(idx)}
                 onMouseLeave={() => setHovered(null)}
                 className="cursor-pointer"
@@ -410,7 +426,9 @@ export function GoalGaugeChart2D({
   valueFormatter?: (value: number) => string;
   fileName?: string;
 }) {
-  const pct = target > 0 ? Math.min(100, Math.round((current / target) * 100)) : 0;
+  const safeCurrent = Number.isFinite(current) ? Math.max(0, current) : 0;
+  const safeTarget = Number.isFinite(target) ? Math.max(0, target) : 0;
+  const pct = safeTarget > 0 ? Math.min(100, Math.round((safeCurrent / safeTarget) * 100)) : 0;
   const cx = 160;
   const cy = 140;
   const r = 100;
@@ -427,8 +445,8 @@ export function GoalGaugeChart2D({
         {key: 'value', label: 'Valor', align: 'right'},
       ]}
       tableRows={[
-        {metric: 'Realizado', value: valueFormatter(current)},
-        {metric: 'Meta', value: valueFormatter(target)},
+        {metric: 'Realizado', value: valueFormatter(safeCurrent)},
+        {metric: 'Meta', value: valueFormatter(safeTarget)},
         {metric: 'Atingimento', value: `${pct}%`},
       ]}
     >
@@ -479,7 +497,7 @@ export function GoalGaugeChart2D({
               fontSize="12"
               className="fill-slate-500 dark:fill-slate-400 tabular-nums"
             >
-              {valueFormatter(current)} de {valueFormatter(target)}
+              {valueFormatter(safeCurrent)} de {valueFormatter(safeTarget)}
             </text>
           </svg>
         </div>
@@ -497,19 +515,43 @@ export function SparklineChart2D({
   label: string;
   color?: string;
 }) {
+  const safeValues = (Array.isArray(values) ? values : []).filter((v) => Number.isFinite(v));
   const width = 140;
   const height = 42;
   const pad = 4;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
+
+  if (safeValues.length === 0) {
+    return (
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        role="img"
+        aria-label={label}
+        className="h-10 w-36 select-none"
+      >
+        <line
+          x1={pad}
+          y1={height / 2}
+          x2={width - pad}
+          y2={height / 2}
+          stroke={color}
+          strokeOpacity="0.35"
+          strokeWidth="2"
+          strokeDasharray="4 4"
+        />
+      </svg>
+    );
+  }
+
+  const min = Math.min(...safeValues);
+  const max = Math.max(...safeValues);
   const span = Math.max(1, max - min);
 
-  const pts = values
+  const pts = safeValues
     .map((v, i) => {
       const x =
-        values.length <= 1
+        safeValues.length <= 1
           ? width / 2
-          : pad + (i / (values.length - 1)) * (width - pad * 2);
+          : pad + (i / (safeValues.length - 1)) * (width - pad * 2);
       const y = pad + (1 - (v - min) / span) * (height - pad * 2);
       return `${x},${y}`;
     })

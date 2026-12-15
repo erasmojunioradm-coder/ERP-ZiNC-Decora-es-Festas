@@ -49,7 +49,7 @@ const SCOPE_LABELS: Array<{id: SearchScope; label: string; targetRoute: string; 
     id: 'encomendas',
     label: 'Encomendas',
     targetRoute: '/encomendas',
-    note: 'Encomendas sob medida serão ativadas na Etapa 12.',
+    note: 'Encomendas sob medida: arcos de balões, painéis sublimados, topos de bolo, Kanban de produção, insumos e recibos.',
   },
   {
     id: 'vendas',

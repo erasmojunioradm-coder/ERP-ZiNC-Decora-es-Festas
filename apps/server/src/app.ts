@@ -21,6 +21,7 @@ import {registerCatalogProductRoutes} from './routes/catalog-products.js';
 import {registerCatalogRentalRoutes} from './routes/catalog-rentals.js';
 import {registerCompanyRoutes} from './routes/company.js';
 import {registerContractRoutes} from './routes/contracts.js';
+import {registerCustomOrderRoutes} from './routes/custom-orders.js';
 import {registerCustomerRoutes} from './routes/customers.js';
 import {
   recordServerDiagnosticError,
@@ -30,6 +31,7 @@ import {registerEmployeeAndUserRoutes} from './routes/employees-users.js';
 import {registerFinanceRoutes} from './routes/finance.js';
 import {registerFixedAssetRoutes} from './routes/fixed-assets.js';
 import {registerInventoryRoutes} from './routes/inventory.js';
+import {registerPaymentsAndFiscalRoutes} from './routes/payments-fiscal.js';
 import {registerPosRoutes} from './routes/pos.js';
 import {registerPurchaseRoutes} from './routes/purchases.js';
 import {registerQuoteRoutes} from './routes/quotes.js';
@@ -318,7 +320,9 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
   registerPurchaseRoutes(app, db.prisma);
   registerQuoteRoutes(app, db.prisma);
   registerRentalRoutes(app, db.prisma);
+  registerCustomOrderRoutes(app, db.prisma);
   registerContractRoutes(app, db.prisma, db.paths);
+  registerPaymentsAndFiscalRoutes(app, db.prisma, db.paths);
   registerPosRoutes(app, db.prisma);
 
   if (staticDir && fs.existsSync(staticDir)) {

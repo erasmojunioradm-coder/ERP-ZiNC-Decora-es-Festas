@@ -33,31 +33,31 @@ export function StatCard({
     <Wrapper
       type={onClick ? 'button' : undefined}
       onClick={onClick}
-      className={`w-full rounded-2xl border border-slate-200 bg-white p-5 text-left transition-colors dark:border-slate-800 dark:bg-slate-900 ${
+      className={`min-w-0 w-full rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-2xs transition-colors dark:border-slate-800 dark:bg-slate-900 ${
         onClick
           ? 'cursor-pointer hover:border-violet-300 hover:bg-slate-50/70 dark:hover:border-violet-700 dark:hover:bg-slate-800/60'
           : ''
       }`}
     >
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 space-y-1">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">{label}</p>
-          <p className="text-2xl font-bold tracking-tight text-slate-900 tabular-nums dark:text-white">
+          <p className="text-xl font-bold tracking-tight text-slate-900 tabular-nums sm:text-2xl dark:text-white">
             {value}
           </p>
         </div>
         {Icon && (
           <div
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${TONE_ICON_STYLES[tone]}`}
+            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${TONE_ICON_STYLES[tone]}`}
             aria-hidden="true"
           >
-            <Icon className="h-5 w-5" />
+            <Icon className="h-4.5 w-4.5" />
           </div>
         )}
       </div>
-      {hint && <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">{hint}</p>}
+      {hint && <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400">{hint}</p>}
       {footer && (
-        <div className="mt-3 border-t border-slate-100 pt-3 text-xs dark:border-slate-800">
+        <div className="mt-2.5 border-t border-slate-100 pt-2.5 text-xs dark:border-slate-800">
           {footer}
         </div>
       )}

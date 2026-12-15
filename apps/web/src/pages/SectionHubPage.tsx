@@ -29,6 +29,7 @@ import {ServicesCatalogPage} from './catalog/ServicesCatalogPage.js';
 import {VisualCatalogPage} from './catalog/VisualCatalogPage.js';
 import {ContasFluxoPage} from './finance/ContasFluxoPage.js';
 import {ContasReceberPagarPage} from './finance/ContasReceberPagarPage.js';
+import {PixMaquininhasPage} from './finance/PixMaquininhasPage.js';
 import {EstoqueComprasPage} from './inventory/EstoqueComprasPage.js';
 import {PatrimonioPage} from './inventory/PatrimonioPage.js';
 import {AgendaPage} from './rentals/AgendaPage.js';
@@ -36,6 +37,7 @@ import {CentralComercialPage} from './rentals/CentralComercialPage.js';
 import {LocacoesPage} from './rentals/LocacoesPage.js';
 import {OrcamentosPage} from './rentals/OrcamentosPage.js';
 import {ContratosPage} from './contracts/ContratosPage.js';
+import {EncomendasPage} from './orders/EncomendasPage.js';
 
 export interface SectionHubProps {
   groupId: MenuGroupId;
@@ -114,6 +116,8 @@ export function SectionHubPage({
         return <LocacoesPage />;
       case 'contratos':
         return <ContratosPage />;
+      case 'encomendas':
+        return <EncomendasPage />;
       case 'agenda-loja':
         return <AgendaPage />;
       case 'clientes':
@@ -136,6 +140,8 @@ export function SectionHubPage({
         return <ContasFluxoPage />;
       case 'contas-receber-pagar':
         return <ContasReceberPagarPage />;
+      case 'maquininhas-pix':
+        return <PixMaquininhasPage />;
       case 'estoque-compras':
         return <EstoqueComprasPage />;
       case 'patrimonio-loja':
@@ -164,9 +170,9 @@ export function SectionHubPage({
   };
 
   return (
-    <div className="w-full min-w-0 space-y-6">
-      {/* Barra de abas internas da seção principal */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+    <div className="w-full min-w-0 space-y-4">
+      {/* Barra fixa de seção e abas internas */}
+      <div className="sticky top-0 z-20 flex flex-col gap-2 rounded-2xl border border-slate-200 bg-white/95 p-2.5 shadow-2xs backdrop-blur sm:px-3.5 sm:py-2.5 dark:border-slate-800 dark:bg-slate-900/95">
         <div className="flex flex-wrap items-center justify-between gap-2 px-1">
           <div className="flex min-w-0 items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
             <GroupIcon className="h-4 w-4 shrink-0 text-violet-600 dark:text-violet-400" />
@@ -186,7 +192,7 @@ export function SectionHubPage({
         <div
           role="tablist"
           aria-label={`Abas de ${group.label}`}
-          className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-slate-800 dark:bg-slate-950"
+          className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-slate-800 dark:bg-slate-950"
         >
           {allowedTabs.map((tab) => {
             const TabIcon = tab.icon;
@@ -201,7 +207,7 @@ export function SectionHubPage({
                   recordUserAction(`Abriu aba ${tab.label}`);
                   navigate(tab.route);
                 }}
-                className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   isSelected
                     ? 'bg-white text-violet-700 shadow-sm dark:bg-slate-900 dark:text-violet-300'
                     : 'text-slate-600 hover:bg-white/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-900/50 dark:hover:text-white'
@@ -216,7 +222,7 @@ export function SectionHubPage({
       </div>
 
       {/* Conteúdo da aba ativa isolado com ErrorBoundary por rota */}
-      <div role="tabpanel" aria-label={activeTab.label} className="w-full min-w-0">
+      <div role="tabpanel" aria-label={activeTab.label} className="w-full min-w-0 min-h-0">
         <ErrorBoundary scope="route" resetKey={activeTab.route} onGoHome={() => navigate('/')}>
           {renderTabContent(activeTab)}
         </ErrorBoundary>

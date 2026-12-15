@@ -3,6 +3,8 @@ import {
   CUSTOMER_ADDRESS_TYPE_LABELS,
   CUSTOMER_ORIGIN_OPTIONS,
   CUSTOMER_STATUS_META,
+  CUSTOM_ORDER_STAGE_META,
+  CUSTOM_ORDER_TYPE_LABELS,
   formatBRL,
   formatDateTimeBR,
   isValidCNPJ,
@@ -11,6 +13,8 @@ import {
   stripDocument,
   type CustomerAddressType,
   type CustomerStatus,
+  type CustomOrderStage,
+  type CustomOrderType,
   type PersonType,
 } from '@zinc/shared';
 import {
@@ -147,6 +151,18 @@ interface CustomerHistoryResponse {
     returnDate: string;
     totalCents: number;
     unitsCount: number;
+  }>;
+  customOrders?: Array<{
+    id: string;
+    code: string;
+    orderType: string;
+    stage: string;
+    title: string;
+    dueDate: string;
+    dueTime: string;
+    totalCents: number;
+    signalPaidCents: number;
+    remainingCents: number;
   }>;
   auditEvents: Array<{
     id: string;
@@ -302,8 +318,8 @@ export function CustomersPage() {
     const restrictedCount = customers.filter(
       (c) => c.status === 'BLOCKED_DEFAULT' || c.status === 'RESTRICTED_DAMAGE',
     ).length;
-    const whatsappCount = customers.filter((c) => c.phones.some((p) => p.isWhatsapp)).length;
-    const totalCredit = customers.reduce((sum, c) => sum + c.creditLimitCents, 0);
+    const whatsappCount = customers.filter((c) => (c.phones ?? []).some((p) => p.isWhatsapp)).length;
+    const totalCredit = customers.reduce((sum, c) => sum + (c.creditLimitCents ?? 0), 0);
     return {activeCount, restrictedCount, whatsappCount, totalCredit};
   }, [customers]);
 
@@ -315,6 +331,9 @@ export function CustomersPage() {
   };
 
   const openEditModal = (c: CustomerRow) => {
+    const cEmails = c.emails ?? [];
+    const cPhones = c.phones ?? [];
+    const cAddresses = c.addresses ?? [];
     setForm({
       id: c.id,
       personType: c.personType,
@@ -324,21 +343,21 @@ export function CustomersPage() {
       rgIe: c.rgIe ?? '',
       birthDate: c.birthDate ?? '',
       origin: c.origin ?? 'Indicação',
-      tagsInput: c.tags.join(', '),
-      creditLimitText: (c.creditLimitCents / 100).toFixed(2).replace('.', ','),
+      tagsInput: (c.tags ?? []).join(', '),
+      creditLimitText: ((c.creditLimitCents ?? 0) / 100).toFixed(2).replace('.', ','),
       status: c.status,
       notes: c.notes ?? '',
       emails:
-        c.emails.length > 0
-          ? c.emails.map((e) => ({
+        cEmails.length > 0
+          ? cEmails.map((e) => ({
               email: e.email,
               label: e.label ?? 'Principal',
               isPrimary: e.isPrimary,
             }))
           : [{email: '', label: 'Principal', isPrimary: true}],
       phones:
-        c.phones.length > 0
-          ? c.phones.map((p) => ({
+        cPhones.length > 0
+          ? cPhones.map((p) => ({
               phone: p.phone,
               label: p.label ?? 'Celular',
               isWhatsapp: p.isWhatsapp,
@@ -346,8 +365,8 @@ export function CustomersPage() {
             }))
           : [{phone: '', label: 'Celular', isWhatsapp: true, isPrimary: true}],
       addresses:
-        c.addresses.length > 0
-          ? c.addresses.map((a) => ({
+        cAddresses.length > 0
+          ? cAddresses.map((a) => ({
               addressType: a.addressType,
               zipCode: a.zipCode ?? '',
               street: a.street,
@@ -571,7 +590,7 @@ export function CustomersPage() {
     {
       key: 'name',
       header: 'Cliente',
-      accessor: (row) => `${row.name} ${row.tradeName ?? ''} ${row.tags.join(' ')}`,
+      accessor: (row) => `${row.name} ${row.tradeName ?? ''} ${(row.tags ?? []).join(' ')}`,
       render: (row) => (
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -583,9 +602,9 @@ export function CustomersPage() {
           {row.tradeName && (
             <p className="text-xs text-slate-500 dark:text-slate-400">{row.tradeName}</p>
           )}
-          {row.tags.length > 0 && (
+          {(row.tags ?? []).length > 0 && (
             <div className="mt-1 flex flex-wrap gap-1">
-              {row.tags.slice(0, 3).map((tag) => (
+              {(row.tags ?? []).slice(0, 3).map((tag) => (
                 <span
                   key={tag}
                   className="rounded-md bg-violet-50 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700 dark:bg-violet-950/50 dark:text-violet-300"
@@ -612,10 +631,12 @@ export function CustomersPage() {
       key: 'contact',
       header: 'Contato / WhatsApp',
       accessor: (row) =>
-        `${row.phones.map((p) => p.phone).join(' ')} ${row.emails.map((e) => e.email).join(' ')}`,
+        `${(row.phones ?? []).map((p) => p.phone).join(' ')} ${(row.emails ?? []).map((e) => e.email).join(' ')}`,
       render: (row) => {
-        const phone = row.phones.find((p) => p.isPrimary) ?? row.phones[0];
-        const email = row.emails.find((e) => e.isPrimary) ?? row.emails[0];
+        const phones = row.phones ?? [];
+        const emails = row.emails ?? [];
+        const phone = phones.find((p) => p.isPrimary) ?? phones[0];
+        const email = emails.find((e) => e.isPrimary) ?? emails[0];
         return (
           <div className="text-xs">
             {phone ? (
@@ -734,7 +755,7 @@ export function CustomersPage() {
   ];
 
   return (
-    <div className="w-full space-y-6">
+    <div className="w-full min-w-0 space-y-4">
       <PageHeader
         kicker="Clientes e Comercial"
         title="Clientes (Pessoa Física e Jurídica)"
@@ -773,7 +794,7 @@ export function CustomersPage() {
         }
       />
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="Clientes ativos"
           value={String(stats.activeCount)}
@@ -808,7 +829,7 @@ export function CustomersPage() {
         title="Carteira de Clientes"
         description="Busque por nome, CPF/CNPJ, telefone, e-mail ou observação."
       >
-        <div className="mb-4 grid grid-cols-1 gap-3 md:grid-cols-[1.5fr_1fr_1fr_1fr_auto]">
+        <div className="mb-3 grid grid-cols-1 gap-3 md:grid-cols-[1.5fr_1fr_1fr_1fr_auto]">
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
@@ -1657,10 +1678,10 @@ export function CustomersPage() {
                     <div>
                       <strong>Telefones:</strong>
                       <ul className="mt-1 space-y-1 text-xs">
-                        {detailCustomer.phones.length === 0 ? (
+                        {(detailCustomer.phones ?? []).length === 0 ? (
                           <li className="text-slate-400">Nenhum telefone</li>
                         ) : (
-                          detailCustomer.phones.map((p, i) => (
+                          (detailCustomer.phones ?? []).map((p, i) => (
                             <li key={i}>
                               {p.phone} {p.label ? `(${p.label})` : ''}{' '}
                               {p.isWhatsapp && (
@@ -1676,10 +1697,10 @@ export function CustomersPage() {
                     <div>
                       <strong>E-mails:</strong>
                       <ul className="mt-1 space-y-1 text-xs">
-                        {detailCustomer.emails.length === 0 ? (
+                        {(detailCustomer.emails ?? []).length === 0 ? (
                           <li className="text-slate-400">Nenhum e-mail</li>
                         ) : (
-                          detailCustomer.emails.map((e, i) => (
+                          (detailCustomer.emails ?? []).map((e, i) => (
                             <li key={i}>
                               {e.email} {e.label ? `(${e.label})` : ''}
                             </li>
@@ -1698,10 +1719,10 @@ export function CustomersPage() {
                     <h3 className="text-xs font-bold uppercase tracking-wide text-pink-600">
                       Endereços Cadastrados
                     </h3>
-                    {detailCustomer.addresses.length === 0 ? (
+                    {(detailCustomer.addresses ?? []).length === 0 ? (
                       <p className="text-xs text-slate-400">Nenhum endereço cadastrado.</p>
                     ) : (
-                      detailCustomer.addresses.map((a, i) => (
+                      (detailCustomer.addresses ?? []).map((a, i) => (
                         <div
                           key={i}
                           className="rounded-xl border border-slate-200 p-3 text-xs dark:border-slate-800"
@@ -1741,8 +1762,8 @@ export function CustomersPage() {
                       value={`${historyQuery.data?.summary.rentalsActiveCount ?? 0} / ${historyQuery.data?.summary.rentalsCompletedCount ?? 0}`}
                     />
                     <StatCard
-                      label="Orçamentos / Contratos / PDV"
-                      value={`${historyQuery.data?.summary.quotesCount ?? 0} · ${historyQuery.data?.summary.contractsCount ?? 0} · ${historyQuery.data?.summary.posSalesCount ?? 0}`}
+                      label="Orçamentos / Encomendas / PDV"
+                      value={`${historyQuery.data?.summary.quotesCount ?? 0} · ${historyQuery.data?.summary.customOrdersCount ?? 0} · ${historyQuery.data?.summary.posSalesCount ?? 0}`}
                     />
                   </div>
 
@@ -1843,9 +1864,37 @@ export function CustomersPage() {
                       <h4 className="text-xs font-bold uppercase tracking-wide text-slate-700 dark:text-slate-200">
                         Encomendas e Pagamentos
                       </h4>
-                      <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                        Nenhuma encomenda registrada ainda.
-                      </p>
+                      {(historyQuery.data?.customOrders?.length ?? 0) === 0 ? (
+                        <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                          Nenhuma encomenda registrada ainda.
+                        </p>
+                      ) : (
+                        <div className="mt-2 space-y-1.5 text-xs">
+                          {(historyQuery.data?.customOrders ?? []).map((co) => {
+                            const stageLabel =
+                              CUSTOM_ORDER_STAGE_META[co.stage as CustomOrderStage]?.label ?? co.stage;
+                            const typeLabel =
+                              CUSTOM_ORDER_TYPE_LABELS[co.orderType as CustomOrderType] ?? co.orderType;
+                            return (
+                              <div
+                                key={co.id}
+                                className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 dark:bg-slate-950"
+                              >
+                                <span className="text-slate-700 dark:text-slate-200">
+                                  <strong>{co.code}</strong> · {co.title} ({typeLabel}) · {stageLabel} ·{' '}
+                                  {co.dueDate}
+                                </span>
+                                <span className="font-mono font-semibold tabular-nums">
+                                  {formatBRL(co.totalCents)}
+                                  {co.remainingCents > 0
+                                    ? ` (Resta ${formatBRL(co.remainingCents)})`
+                                    : ' (Quitado)'}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   </div>
 

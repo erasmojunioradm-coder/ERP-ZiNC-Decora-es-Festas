@@ -16,4 +16,5 @@
 - [ETAPA 9 — Loja: Locação (Agenda, Disponibilidade, Orçamento, Operação e Devolução)](docs/registro/09-locacao-orcamentos-agenda.md)
 - [ETAPA 10 — Contratos (Modelos Editáveis, PDF Offline, Assinatura, Aditivos e Distrato)](docs/registro/10-contratos-assinatura-aditivos.md)
 - [ETAPA 11 — Loja: Caixa (PDV) estilo supermercado para orçamentos, vendas e aluguéis](docs/registro/11-caixa-pdv.md)
-
+- [ETAPA 12 — Loja: Encomendas e produção sob medida (Kanban, Insumos, Margem Real e PDFs)](docs/registro/12-encomendas-producao.md)
+- [ETAPA 13 — Pix, Maquininhas (SumUp e outras) e Emissão Fiscal (NFC-e / NF-e / NFS-e)](docs/registro/13-pix-maquininhas-fiscal.md)

@@ -3,17 +3,23 @@ import {
   allocateCents,
   AppError,
   applyPercentAdjustmentCents,
+  buildDeterministicFiscalAccessKey,
   buildEscPosCashDrawerKickBytes,
   buildEscPosReceiptCommands,
+  buildFiscalXmlPreview,
+  buildPixBrCodePayload,
   buildRentalQrPayload,
   buildWhatsAppContractSignUrl,
   buildWhatsAppPosReceiptUrl,
   buildWhatsAppQuoteUrl,
   calculateAssetDepreciation,
+  calculateCardTerminalFee,
   calculateCashClosingDiffs,
+  calculateFiscalDocumentTotals,
   calculateLateChargesCents,
   calculateLateReturnFeeCents,
   calculateMarginBpsFromPrices,
+  calculateMod11Digit,
   calculateOverdueDays,
   calculatePosCartTotals,
   calculatePosPaymentSummary,
@@ -45,9 +51,11 @@ import {
   formatContractItemsBlock,
   generateContractPdfBytes,
   generateCsvText,
+  generateFiscalDanfeAuxPdfBytes,
   generateInstallmentDueDates,
   generateInstallmentSchedule,
   generateLabelsPdfBytes,
+  generatePixChargeReceiptPdfBytes,
   generatePosReceiptPdfBytes,
   generatePosReportPdfBytes,
   generateQrMatrix,
@@ -77,7 +85,9 @@ import {
   shiftIsoDateDays,
   splitInstallmentsCents,
   sumCents,
+  TERMINAL_PROVIDER_PRESETS,
   toUTCISO,
+  verifyPixBrCodeCrc,
 } from '../index.js';
 
 describe('@zinc/shared - dinheiro em centavos', () => {
@@ -954,6 +964,341 @@ describe('@zinc/shared - ETAPA 11 caixa PDV, scanner, multi-pagamento, ESC/POS e
     expect(new TextDecoder('latin1').decode(reportZ)).toContain('CX-000001');
   });
 });
+
+import {
+  buildWhatsAppCustomOrderUrl,
+  calculateConsumableUsageCostCents,
+  calculateCustomOrderFinancials,
+  CUSTOM_ORDER_KANBAN_STAGES,
+  evaluateCustomOrderDelay,
+  generateCustomOrderPdfBytes,
+} from '../index.js';
+
+describe('@zinc/shared - ETAPA 12 encomendas sob medida, custo de insumos, margem, atrasos e PDF', () => {
+  it('define exatamente as 5 colunas do Kanban de produção na ordem correta', () => {
+    expect(CUSTOM_ORDER_KANBAN_STAGES).toEqual([
+      'RECEIVED',
+      'IN_PRODUCTION',
+      'READY',
+      'DELIVERED',
+      'CLOSED',
+    ]);
+  });
+
+  it('calcula custo proporcional de consumíveis por unidade de uso e lucratividade real da encomenda', () => {
+    // Pacote com 50 balões custa R$ 25,00 (2500 centavos) -> R$ 0,50 por balão -> 40 balões = R$ 20,00 (2000 centavos)
+    const balloonsCost = calculateConsumableUsageCostCents({
+      purchaseCostCents: 2500,
+      conversionFactor: 50,
+      quantityUsed: 40,
+    });
+    expect(balloonsCost).toEqual({unitCostCents: 50, totalCostCents: 2000});
+
+    const financials = calculateCustomOrderFinancials({
+      subtotalCents: 35000,
+      discountCents: 2000,
+      extraFeeCents: 3000,
+      signalPaidCents: 15000,
+      materialsCostCents: 11000,
+      extraCostCents: 1000,
+    });
+    expect(financials).toEqual({
+      subtotalCents: 35000,
+      discountCents: 2000,
+      extraFeeCents: 3000,
+      totalCents: 36000,
+      paidCents: 15000,
+      remainingCents: 21000,
+      materialsCostCents: 11000,
+      extraCostCents: 1000,
+      totalCostCents: 12000,
+      profitCents: 24000,
+      marginBps: 6667,
+    });
+  });
+
+  it('avalia alerta de atraso na produção apenas antes da entrega/encerramento', () => {
+    const overdue = evaluateCustomOrderDelay({
+      stage: 'IN_PRODUCTION',
+      dueDate: '2026-10-10',
+      dueTime: '14:00',
+      referenceDateIso: '2026-10-13',
+    });
+    expect(overdue.isOverdue).toBe(true);
+    expect(overdue.overdueDays).toBe(3);
+    expect(overdue.alertLabel).toBe('Atrasado 3 dias');
+
+    const dueToday = evaluateCustomOrderDelay({
+      stage: 'READY',
+      dueDate: '2026-10-13',
+      dueTime: '16:00',
+      referenceDateIso: '2026-10-13',
+    });
+    expect(dueToday.isOverdue).toBe(false);
+    expect(dueToday.isDueToday).toBe(true);
+
+    const delivered = evaluateCustomOrderDelay({
+      stage: 'DELIVERED',
+      dueDate: '2026-10-10',
+      dueTime: '14:00',
+      referenceDateIso: '2026-10-13',
+    });
+    expect(delivered.isOverdue).toBe(false);
+    expect(delivered.overdueDays).toBe(0);
+  });
+
+  it('gera link WhatsApp e PDFs offline de recibo e comprovante de entrega', () => {
+    const waUrl = buildWhatsAppCustomOrderUrl({
+      phone: '(11) 99988-7766',
+      customerName: 'Juliana Costa',
+      companyName: 'ZiNC Decorações & Festas',
+      orderCode: 'ENC-000001',
+      title: 'Arco Desconstruído Pastel 3m',
+      stageLabel: 'Pronto / Conferido',
+      dueDate: '2026-10-20',
+      dueTime: '14:00',
+      totalCents: 45000,
+      paidCents: 20000,
+      remainingCents: 25000,
+    });
+    expect(waUrl).toContain('https://wa.me/5511999887766?text=');
+    expect(decodeURIComponent(waUrl)).toContain('ENC-000001');
+
+    const receiptPdf = generateCustomOrderPdfBytes({
+      kind: 'RECEIPT',
+      companyName: 'ZiNC Decorações & Festas',
+      orderCode: 'ENC-000001',
+      orderTypeLabel: 'Arco de Balões',
+      stageLabel: 'Em Produção',
+      customerName: 'Juliana Costa',
+      title: 'Arco Desconstruído Pastel 3m',
+      description: 'Arco orgânico com balões Candy Color, dourado cromo e foliage.',
+      dueDate: '2026-10-20',
+      dueTime: '14:00',
+      deliveryModeLabel: 'Entrega e montagem no local',
+      subtotalCents: 45000,
+      discountCents: 0,
+      extraFeeCents: 0,
+      totalCents: 45000,
+      paidCents: 20000,
+      remainingCents: 25000,
+      paymentMethodLabel: 'Pix',
+      issuedAtLabel: '18/10/2026 10:00',
+    });
+    expect(new TextDecoder().decode(receiptPdf.slice(0, 8))).toBe('%PDF-1.4');
+    expect(new TextDecoder('latin1').decode(receiptPdf)).toContain('ENC-000001');
+
+    const deliveryPdf = generateCustomOrderPdfBytes({
+      kind: 'DELIVERY_PROOF',
+      companyName: 'ZiNC Decorações & Festas',
+      orderCode: 'ENC-000001',
+      orderTypeLabel: 'Arco de Balões',
+      stageLabel: 'Entregue / Retirado',
+      customerName: 'Juliana Costa',
+      title: 'Arco Desconstruído Pastel 3m',
+      description: 'Arco orgânico conferido na entrega.',
+      dueDate: '2026-10-20',
+      dueTime: '14:00',
+      deliveryModeLabel: 'Entrega e montagem no local',
+      deliveredAtLabel: '20/10/2026 13:50',
+      deliveredToName: 'Juliana Costa',
+      subtotalCents: 45000,
+      discountCents: 0,
+      extraFeeCents: 0,
+      totalCents: 45000,
+      paidCents: 45000,
+      remainingCents: 0,
+      paymentMethodLabel: 'Pix',
+      issuedAtLabel: '20/10/2026 13:50',
+    });
+    expect(new TextDecoder().decode(deliveryPdf.slice(0, 8))).toBe('%PDF-1.4');
+    expect(new TextDecoder('latin1').decode(deliveryPdf)).toContain('COMPROVANTE DE ENTREGA');
+  });
+});
+
+describe('@zinc/shared - ETAPA 13 (Pix BR Code, QR V1-V10, Maquininhas MDR e Fiscal Offline)', () => {
+  it('gera Pix EMV BR Code com CRC-16/CCITT-FALSE válido e QR Code V1-V10 acima de 140 bytes', () => {
+    const brCode = buildPixBrCodePayload({
+      pixKey: '11.222.333/0001-81',
+      pixKeyType: 'CNPJ',
+      merchantName: 'ZiNC Decorações & Festas',
+      merchantCity: 'São Paulo',
+      amountCents: 24990,
+      txId: 'ZINCPIX000001',
+      description: 'Sinal kit festa e arco baloes',
+    });
+    expect(brCode.length).toBeGreaterThan(120);
+    expect(verifyPixBrCodeCrc(brCode)).toBe(true);
+    expect(verifyPixBrCodeCrc(`${brCode.slice(0, -1)}X`)).toBe(false);
+
+    const qr = generateQrMatrix(brCode);
+    expect(qr.size).toBeGreaterThanOrEqual(45);
+    expect(qr.modules.length).toBe(qr.size);
+    expect(qr.modules[0]?.length).toBe(qr.size);
+  });
+
+  it('calcula taxa MDR da SumUp no débito, crédito parcelado e repasse ao cliente', () => {
+    const sumup = TERMINAL_PROVIDER_PRESETS.SUMUP;
+    const debit = calculateCardTerminalFee({
+      grossAmountCents: 10000,
+      cardKind: 'DEBIT',
+      installments: 1,
+      debitFeeBps: sumup.debitFeeBps,
+      credit1xFeeBps: sumup.credit1xFeeBps,
+      creditInstallmentFeesBps: sumup.creditInstallmentFeesBps,
+      passFeeToCustomer: false,
+      settlementDaysDebit: sumup.settlementDaysDebit,
+      settlementDaysCredit: sumup.settlementDaysCredit,
+      transactionDateIso: '2026-10-20',
+    });
+    expect(debit.appliedFeeBps).toBe(190);
+    expect(debit.totalFeeCents).toBe(190);
+    expect(debit.netAmountCents).toBe(9810);
+    expect(debit.expectedSettlementDate).toBe('2026-10-21');
+
+    const credit3xPass = calculateCardTerminalFee({
+      grossAmountCents: 30000,
+      cardKind: 'CREDIT',
+      installments: 3,
+      debitFeeBps: sumup.debitFeeBps,
+      credit1xFeeBps: sumup.credit1xFeeBps,
+      creditInstallmentFeesBps: sumup.creditInstallmentFeesBps,
+      passFeeToCustomer: true,
+      settlementDaysDebit: sumup.settlementDaysDebit,
+      settlementDaysCredit: sumup.settlementDaysCredit,
+      transactionDateIso: '2026-10-20',
+    });
+    expect(credit3xPass.customerChargeCents).toBeGreaterThan(30000);
+    expect(credit3xPass.netAmountCents).toBeGreaterThanOrEqual(29995);
+    expect(credit3xPass.netAmountCents).toBeLessThanOrEqual(30005);
+  });
+
+  it('gera chave fiscal determinística de 44 dígitos com DV Módulo 11 e XML preview', () => {
+    const accessKey = buildDeterministicFiscalAccessKey({
+      uf: 'SP',
+      yearMonthYYMM: '2610',
+      cnpj: '11.222.333/0001-81',
+      model: 'NFCE',
+      series: 1,
+      documentNumber: 42,
+      emissionType: 9,
+    });
+    expect(accessKey).toMatch(/^\d{44}$/);
+    expect(accessKey.slice(43, 44)).toBe(calculateMod11Digit(accessKey.slice(0, 43)));
+
+    const items = [
+      {
+        code: 'BAL-01',
+        name: 'Balão Metalizado Dourado',
+        ncm: '95059000',
+        cfop: '5102',
+        csosn: '102',
+        unit: 'UN',
+        quantity: 4,
+        unitPriceCents: 2500,
+        discountCents: 0,
+        totalCents: 10000,
+      },
+    ];
+    const totals = calculateFiscalDocumentTotals(items, 'NFCE', 500);
+    expect(totals.subtotalCents).toBe(10000);
+    expect(totals.discountCents).toBe(500);
+    expect(totals.totalCents).toBe(9500);
+    expect(totals.estimatedTotalTaxCents).toBeGreaterThan(0);
+
+    const xml = buildFiscalXmlPreview({
+      model: 'NFCE',
+      environment: 'HOMOLOGATION',
+      accessKey,
+      series: 1,
+      documentNumber: 42,
+      issuedAtIso: '2026-10-20T14:00:00.000Z',
+      issuerName: 'ZiNC Decorações & Festas',
+      issuerCnpj: '11222333000181',
+      issuerUf: 'SP',
+      items,
+      totalCents: totals.totalCents,
+      discountCents: totals.discountCents,
+      paymentSummaryLabel: 'PIX',
+      natureOfOperation: 'VENDA DE MERCADORIA',
+    });
+    expect(xml).toContain(`<infNFe Id="NFe${accessKey}"`);
+    expect(xml).toContain('Balão Metalizado Dourado');
+  });
+
+  it('gera PDFs offline 1.4 válidos para recibo Pix e DANFE Auxiliar NFC-e', () => {
+    const brCode = buildPixBrCodePayload({
+      pixKey: '11222333000181',
+      pixKeyType: 'CNPJ',
+      merchantName: 'ZiNC Decoracoes',
+      merchantCity: 'Sao Paulo',
+      amountCents: 12000,
+      txId: 'ZINCPIX000009',
+    });
+    const pixPdf = generatePixChargeReceiptPdfBytes({
+      companyName: 'ZiNC Decorações & Festas',
+      companyCnpj: '11.222.333/0001-81',
+      chargeCode: 'PIX-000009',
+      txId: 'ZINCPIX000009',
+      status: 'PENDING',
+      amountCents: 12000,
+      pixKey: '11222333000181',
+      pixKeyType: 'CNPJ',
+      description: 'Pagamento balcão PDV',
+      brCode,
+      createdAtLabel: '20/10/2026 14:10',
+    });
+    expect(new TextDecoder().decode(pixPdf.slice(0, 8))).toBe('%PDF-1.4');
+    expect(new TextDecoder('latin1').decode(pixPdf)).toContain('PIX-000009');
+
+    const accessKey = buildDeterministicFiscalAccessKey({
+      uf: 'SP',
+      cnpj: '11222333000181',
+      model: 'NFCE',
+      series: 1,
+      documentNumber: 1,
+    });
+    const danfePdf = generateFiscalDanfeAuxPdfBytes({
+      companyName: 'ZiNC Decorações & Festas',
+      companyCnpj: '11.222.333/0001-81',
+      documentCode: 'NFD-000001',
+      model: 'NFCE',
+      environment: 'HOMOLOGATION',
+      status: 'ISSUED_OFFLINE',
+      series: 1,
+      documentNumber: 1,
+      accessKey,
+      natureOfOperation: 'VENDA DE MERCADORIA',
+      issuedAtLabel: '20/10/2026 14:15',
+      items: [
+        {
+          code: 'BAL-01',
+          name: 'Balão Metalizado',
+          ncm: '95059000',
+          cfop: '5102',
+          csosn: '102',
+          unit: 'UN',
+          quantity: 2,
+          unitPriceCents: 3000,
+          discountCents: 0,
+          totalCents: 6000,
+        },
+      ],
+      subtotalCents: 6000,
+      discountCents: 0,
+      totalCents: 6000,
+      estimatedFederalTaxCents: 252,
+      estimatedStateTaxCents: 720,
+      estimatedMunicipalTaxCents: 0,
+      estimatedTotalTaxCents: 972,
+      paymentSummaryLabel: 'PIX',
+      qrConsultUrl: `https://www.nfce.fazenda.sp.gov.br/qrcode?p=${accessKey}|2|2|1`,
+    });
+    expect(new TextDecoder().decode(danfePdf.slice(0, 8))).toBe('%PDF-1.4');
+    expect(new TextDecoder('latin1').decode(danfePdf)).toContain('NFD-000001');
+  });
+});
+
 
 
 

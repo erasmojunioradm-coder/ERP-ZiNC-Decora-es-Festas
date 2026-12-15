@@ -32,6 +32,7 @@ import {
   Plus,
   PlusCircle,
   QrCode,
+  Receipt,
   Search,
   ShoppingCart,
   Sparkles,
@@ -148,7 +149,8 @@ export function CaixaPdvPage() {
   const [favorites, setFavorites] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem(FAVORITES_STORAGE_KEY);
-      return raw ? (JSON.parse(raw) as string[]) : [];
+      const parsed: unknown = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
     } catch {
       return [];
     }
@@ -181,6 +183,14 @@ export function CaixaPdvPage() {
   });
   const [switchOperatorOpen, setSwitchOperatorOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [customOrderModalOpen, setCustomOrderModalOpen] = useState(false);
+  const [selectedCustomOrderIdPos, setSelectedCustomOrderIdPos] = useState('');
+  const [customOrderPayAmountStr, setCustomOrderPayAmountStr] = useState('');
+  const [customOrderPayMethod, setCustomOrderPayMethod] = useState<
+    'DINHEIRO' | 'PIX' | 'CARTAO_DEBITO' | 'CARTAO_CREDITO' | 'TRANSFERENCIA'
+  >('PIX');
+  const [customOrderPayNotes, setCustomOrderPayNotes] = useState('');
+  const [settlingCustomOrder, setSettlingCustomOrder] = useState(false);
   const [receiptSale, setReceiptSale] = useState<PosSaleRecord | null>(null);
   const [variantPickerProduct, setVariantPickerProduct] = useState<PosCatalogProduct | null>(null);
 
@@ -517,7 +527,7 @@ export function CaixaPdvPage() {
       if (res.exactMatch) {
         const qty = res.parsedScan.quantity || 1;
         if (res.exactMatch.itemType === 'PRODUCT') {
-          const catalogProd = bootstrap?.catalog.products.find(
+          const catalogProd = bootstrap?.catalog?.products?.find(
             (p) => p.id === res.exactMatch!.productId,
           );
           if (catalogProd && res.exactMatch.hasVariants && !res.exactMatch.productVariantId) {
@@ -780,7 +790,14 @@ export function CaixaPdvPage() {
   ]);
 
   const handleConfirmSale = async (checkoutData: {
-    tenders: Array<{paymentMethod: PosPaymentMethodCode; amountCents: number; installments: number}>;
+    tenders: Array<{
+      paymentMethod: PosPaymentMethodCode;
+      amountCents: number;
+      installments: number;
+      terminalId?: string | null;
+      cardBrand?: string | null;
+      authorizationCode?: string | null;
+    }>;
     depositHeldCents: number;
     checkoutImmediately: boolean;
     emitContract: boolean;
@@ -895,7 +912,7 @@ export function CaixaPdvPage() {
       | {kind: 'SERVICE'; key: string; name: string; code: string; price: number; data: PosCatalogService};
 
     const all: TileEntry[] = [
-      ...bootstrap.catalog.products.map((p) => ({
+      ...(bootstrap.catalog?.products ?? []).map((p) => ({
         kind: 'PRODUCT' as const,
         key: `PRODUCT:${p.id}`,
         name: p.name,
@@ -903,7 +920,7 @@ export function CaixaPdvPage() {
         price: p.salePriceCents,
         data: p,
       })),
-      ...bootstrap.catalog.rentalModels.map((rm) => ({
+      ...(bootstrap.catalog?.rentalModels ?? []).map((rm) => ({
         kind: 'RENTAL_MODEL' as const,
         key: `RENTAL_MODEL:${rm.id}`,
         name: rm.name,
@@ -917,7 +934,7 @@ export function CaixaPdvPage() {
         }).unitPriceCents,
         data: rm,
       })),
-      ...bootstrap.catalog.kits.map((k) => ({
+      ...(bootstrap.catalog?.kits ?? []).map((k) => ({
         kind: 'KIT' as const,
         key: `KIT:${k.id}`,
         name: k.name,
@@ -928,7 +945,7 @@ export function CaixaPdvPage() {
             : k.salePriceCents || k.rentalPriceCents,
         data: k,
       })),
-      ...bootstrap.catalog.services.map((s) => ({
+      ...(bootstrap.catalog?.services ?? []).map((s) => ({
         kind: 'SERVICE' as const,
         key: `SERVICE:${s.id}`,
         name: s.name,
@@ -955,15 +972,15 @@ export function CaixaPdvPage() {
         tile.name.toLowerCase().includes(term) ||
         tile.code.toLowerCase().includes(term) ||
         (tile.kind === 'PRODUCT' &&
-          tile.data.barcodes.some((b) => b.toLowerCase().includes(term)))
+          (tile.data.barcodes ?? []).some((b) => b.toLowerCase().includes(term)))
       );
     });
   }, [bootstrap, catalogFilter, favorites, scanText, rentalDays, pickupDate, isRentalMode]);
 
   return (
-    <div className="w-full space-y-4">
+    <div className="w-full min-w-0 space-y-3">
       {/* Barra superior do PDV (sem graficos, foco em velocidade e clareza) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-center gap-3">
           {openSession ? (
             <button
@@ -1029,6 +1046,26 @@ export function CaixaPdvPage() {
               );
             })}
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              const firstOrder = bootstrap?.pendingCustomOrders?.[0] ?? null;
+              setSelectedCustomOrderIdPos(firstOrder?.id ?? '');
+              setCustomOrderPayAmountStr(
+                firstOrder
+                  ? (firstOrder.remainingCents / 100).toFixed(2).replace('.', ',')
+                  : '',
+              );
+              setCustomOrderPayMethod('PIX');
+              setCustomOrderPayNotes('');
+              setCustomOrderModalOpen(true);
+            }}
+            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 text-xs font-bold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200 cursor-pointer"
+          >
+            <Receipt className="h-4 w-4" />
+            Encomenda ({bootstrap?.pendingCustomOrders?.length ?? 0})
+          </button>
 
           <button
             type="button"
@@ -1110,11 +1147,11 @@ export function CaixaPdvPage() {
       {/* ABA PRINCIPAL: FRENTE DE CAIXA ESTILO SUPERMERCADO */}
       {mainTab === 'POS' && (
         <>
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(360px,430px)_1fr]">
+          <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[minmax(360px,430px)_1fr]">
             {/* COLUNA ESQUERDA: CARRINHO + CLIENTE + DATAS ALUGUEL + TOTAL */}
             <section
               aria-label="Carrinho do Caixa PDV"
-              className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs dark:border-slate-800 dark:bg-slate-900"
+              className="flex min-h-0 min-w-0 flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs dark:border-slate-800 dark:bg-slate-900"
             >
               <div className="space-y-3">
                 {/* Cliente selecionado (F3) */}
@@ -1144,8 +1181,8 @@ export function CaixaPdvPage() {
                   <div className="flex items-center gap-1.5 shrink-0">
                     {selectedCustomer && selectedCustomer.status !== 'ACTIVE' && (
                       <StatusBadge
-                        label={CUSTOMER_STATUS_META[selectedCustomer.status].label}
-                        tone={CUSTOMER_STATUS_META[selectedCustomer.status].tone}
+                        label={CUSTOMER_STATUS_META[selectedCustomer.status]?.label ?? selectedCustomer.status}
+                        tone={CUSTOMER_STATUS_META[selectedCustomer.status]?.tone ?? 'warning'}
                       />
                     )}
                     <Users className="h-4 w-4 text-violet-600" />
@@ -1204,7 +1241,7 @@ export function CaixaPdvPage() {
                 </div>
 
                 {/* Lista do Carrinho */}
-                <div className="max-h-[380px] min-h-[210px] space-y-2 overflow-y-auto pr-1">
+                <div className="max-h-[340px] min-h-[190px] space-y-2 overflow-y-auto pr-1">
                   {cartItems.length === 0 ? (
                     <div className="flex h-48 flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 p-4 text-center text-xs text-slate-500 dark:border-slate-700">
                       <Barcode className="mb-2 h-7 w-7 text-slate-400" />
@@ -1222,7 +1259,10 @@ export function CaixaPdvPage() {
                         0,
                         item.unitPriceCents * item.quantity - item.discountCents,
                       );
-                      const typeMeta = POS_CART_ITEM_TYPE_META[item.itemType];
+                      const typeMeta = POS_CART_ITEM_TYPE_META[item.itemType] ?? {
+                        shortLabel: item.itemType,
+                        tone: 'neutral' as const,
+                      };
                       return (
                         <div
                           key={item.localId}
@@ -1433,7 +1473,7 @@ export function CaixaPdvPage() {
             {/* COLUNA DIREITA: LEITOR DE BARRAS + CATEGORIAS + GRADE ESTILO SUPERMERCADO */}
             <section
               aria-label="Busca e catálogo rápido"
-              className="flex flex-col space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs dark:border-slate-800 dark:bg-slate-900"
+              className="flex min-h-0 min-w-0 flex-col space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs dark:border-slate-800 dark:bg-slate-900"
             >
               {/* Campo sempre pronto de scanner e busca omnibox (F2) */}
               <div className="flex flex-wrap items-center gap-2">
@@ -1501,12 +1541,15 @@ export function CaixaPdvPage() {
                   Nenhum item encontrado com esse filtro.
                 </div>
               ) : (
-                <div className="grid max-h-[520px] grid-cols-2 gap-3 overflow-y-auto pr-1 sm:grid-cols-3 xl:grid-cols-4">
+                <div className="grid max-h-[calc(100vh-340px)] min-h-[260px] grid-cols-2 gap-3 overflow-y-auto pr-1 sm:grid-cols-3 xl:grid-cols-4">
                   {catalogTiles.map((tile) => {
                     const isFav = favorites.includes(tile.key);
                     const photo =
                       tile.kind === 'SERVICE' ? null : tile.data.photoDataUrl;
-                    const typeMeta = POS_CART_ITEM_TYPE_META[tile.kind];
+                    const typeMeta = POS_CART_ITEM_TYPE_META[tile.kind] ?? {
+                      shortLabel: tile.kind,
+                      tone: 'neutral' as const,
+                    };
 
                     const handleAdd = () => {
                       if (tile.kind === 'PRODUCT') addProductToCart(tile.data, 1);
@@ -1642,10 +1685,10 @@ export function CaixaPdvPage() {
             </select>
           </div>
 
-          <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+          <div className="max-h-[54vh] overflow-auto rounded-xl border border-slate-200 dark:border-slate-800">
             <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-300">
-                <tr>
+              <thead className="sticky top-0 z-10 bg-slate-50/95 text-slate-600 backdrop-blur-xs dark:bg-slate-950/95 dark:text-slate-300">
+                <tr className="border-b border-slate-200 dark:border-slate-800">
                   <th className="px-4 py-3">Código</th>
                   <th className="px-4 py-3">Tipo</th>
                   <th className="px-4 py-3">Cliente</th>
@@ -1663,7 +1706,7 @@ export function CaixaPdvPage() {
                       <td className="px-4 py-3 font-mono font-bold text-violet-700 dark:text-violet-300">
                         {s.code}
                       </td>
-                      <td className="px-4 py-3">{POS_SALE_KIND_LABELS[s.kind]}</td>
+                      <td className="px-4 py-3">{POS_SALE_KIND_LABELS[s.kind] ?? s.kind}</td>
                       <td className="px-4 py-3 font-semibold">{s.customerName}</td>
                       <td className="px-4 py-3 text-slate-500">
                         {formatDateTimeBR(s.createdAt)} · {s.operatorName || '-'}
@@ -1716,10 +1759,10 @@ export function CaixaPdvPage() {
             </button>
           </div>
 
-          <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+          <div className="max-h-[54vh] overflow-auto rounded-xl border border-slate-200 dark:border-slate-800">
             <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-300">
-                <tr>
+              <thead className="sticky top-0 z-10 bg-slate-50/95 text-slate-600 backdrop-blur-xs dark:bg-slate-950/95 dark:text-slate-300">
+                <tr className="border-b border-slate-200 dark:border-slate-800">
                   <th className="px-4 py-3">Sessão</th>
                   <th className="px-4 py-3">Conta Financeira</th>
                   <th className="px-4 py-3">Operador</th>
@@ -1795,6 +1838,8 @@ export function CaixaPdvPage() {
         depositSuggestedCents={totals.depositSuggestedCents}
         hasRentalItems={totals.hasRentalItems}
         selectedCustomer={selectedCustomer}
+        terminals={bootstrap?.terminals ?? []}
+        company={bootstrap?.company ?? null}
         onClose={() => setCheckoutOpen(false)}
         onConfirmSale={(payload) => void handleConfirmSale(payload)}
         submitting={submittingSale}
@@ -1848,7 +1893,7 @@ export function CaixaPdvPage() {
             });
           }
           setCartItems(
-            q.items.map((it) => ({
+            (q.items ?? []).map((it) => ({
               localId: `qt-${it.id}-${Date.now()}`,
               itemType: it.itemType,
               productId: it.productId,
@@ -1918,7 +1963,7 @@ export function CaixaPdvPage() {
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4"
         >
-          <div className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
             <div className="mb-4 flex items-center justify-between">
               <h3 className="text-lg font-bold text-slate-900 dark:text-white">
                 Identificar Cliente no Balcão (F3)
@@ -2014,7 +2059,7 @@ export function CaixaPdvPage() {
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4"
         >
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
                 Escolha a variação — {variantPickerProduct.name}
@@ -2253,7 +2298,7 @@ export function CaixaPdvPage() {
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4"
         >
-          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
                 Atalhos do Caixa PDV — ZiNC Decorações & Festas
@@ -2293,6 +2338,217 @@ export function CaixaPdvPage() {
               ))}
             </div>
           </div>
+        </div>
+      )}
+      {/* Modal Receber Sinal / Saldo de Encomenda no Caixa PDV */}
+      {customOrderModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Receber encomenda no Caixa PDV"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4"
+        >
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!openSession) {
+                showToast({tone: 'warning', title: 'Abra o Caixa (F9) antes de receber encomendas.'});
+                return;
+              }
+              const amountCents = parseBRLToCents(customOrderPayAmountStr);
+              if (!selectedCustomOrderIdPos || amountCents <= 0) {
+                showToast({tone: 'warning', title: 'Selecione a encomenda e informe um valor válido.'});
+                return;
+              }
+              setSettlingCustomOrder(true);
+              try {
+                const res = await apiFetch<{
+                  sale: PosSaleRecord;
+                  customOrder: {id: string; code: string; signalPaidCents: number; remainingCents: number};
+                }>('/api/v1/pos/settle-custom-order', {
+                  method: 'POST',
+                  body: {
+                    customOrderId: selectedCustomOrderIdPos,
+                    sessionId: openSession.id,
+                    notes: customOrderPayNotes.trim() || null,
+                    tenders: [{paymentMethod: customOrderPayMethod, amountCents}],
+                  },
+                });
+                playPosBeep('ok');
+                setCustomOrderModalOpen(false);
+                setReceiptSale(res.sale);
+                showToast({
+                  tone: 'success',
+                  title: `Recebimento da encomenda ${res.customOrder.code} lançado no Caixa!`,
+                });
+                await Promise.all([
+                  bootstrapQuery.refetch(),
+                  queryClient.invalidateQueries({queryKey: ['custom-orders-list']}),
+                ]);
+              } catch (err) {
+                playPosBeep('error');
+                showToast({
+                  tone: 'error',
+                  title:
+                    err instanceof ApiClientError
+                      ? err.message
+                      : 'Falha ao receber encomenda no Caixa PDV.',
+                });
+              } finally {
+                setSettlingCustomOrder(false);
+              }
+            }}
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                Receber Encomenda no Caixa PDV
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCustomOrderModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              Baixe o sinal complementar ou saldo restante de uma encomenda diretamente na gaveta aberta do PDV.
+            </p>
+
+            {(bootstrap?.pendingCustomOrders?.length ?? 0) === 0 ? (
+              <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+                Nenhuma encomenda com saldo pendente no momento.
+              </div>
+            ) : (
+              <div className="mt-4 space-y-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Encomenda com Saldo em Aberto
+                  </label>
+                  <select
+                    value={selectedCustomOrderIdPos}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setSelectedCustomOrderIdPos(nextId);
+                      const found = bootstrap?.pendingCustomOrders?.find((c) => c.id === nextId);
+                      if (found) {
+                        setCustomOrderPayAmountStr(
+                          (found.remainingCents / 100).toFixed(2).replace('.', ','),
+                        );
+                      }
+                    }}
+                    className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-950"
+                  >
+                    {(bootstrap?.pendingCustomOrders ?? []).map((co) => (
+                      <option key={co.id} value={co.id}>
+                        {co.code} · {co.customerName} — {co.title} (Resta {formatBRL(co.remainingCents)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {(() => {
+                  const chosen = bootstrap?.pendingCustomOrders?.find(
+                    (c) => c.id === selectedCustomOrderIdPos,
+                  );
+                  if (!chosen) return null;
+                  return (
+                    <div className="grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs font-mono tabular-nums dark:border-slate-800 dark:bg-slate-950">
+                      <div>
+                        <span className="block font-sans text-[10px] text-slate-500">Total</span>
+                        <strong>{formatBRL(chosen.totalCents)}</strong>
+                      </div>
+                      <div>
+                        <span className="block font-sans text-[10px] text-slate-500">Já Pago</span>
+                        <strong className="text-emerald-600 dark:text-emerald-400">
+                          {formatBRL(chosen.signalPaidCents)}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="block font-sans text-[10px] text-slate-500">Restante</span>
+                        <strong className="text-amber-600 dark:text-amber-400">
+                          {formatBRL(chosen.remainingCents)}
+                        </strong>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Valor Recebido (R$)
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={customOrderPayAmountStr}
+                      onChange={(e) => setCustomOrderPayAmountStr(e.target.value)}
+                      className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm font-bold tabular-nums dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Forma de Recebimento
+                    </label>
+                    <select
+                      value={customOrderPayMethod}
+                      onChange={(e) =>
+                        setCustomOrderPayMethod(
+                          e.target.value as
+                            | 'DINHEIRO'
+                            | 'PIX'
+                            | 'CARTAO_DEBITO'
+                            | 'CARTAO_CREDITO'
+                            | 'TRANSFERENCIA',
+                        )
+                      }
+                      className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-950"
+                    >
+                      <option value="PIX">Pix</option>
+                      <option value="DINHEIRO">Dinheiro (Gaveta)</option>
+                      <option value="CARTAO_DEBITO">Cartão de Débito</option>
+                      <option value="CARTAO_CREDITO">Cartão de Crédito</option>
+                      <option value="TRANSFERENCIA">Transferência</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Observação (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={customOrderPayNotes}
+                    onChange={(e) => setCustomOrderPayNotes(e.target.value)}
+                    placeholder="Ex.: Retirada do arco no balcão"
+                    className="min-h-[38px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCustomOrderModalOpen(false)}
+                className="min-h-[40px] rounded-xl border border-slate-300 px-4 text-xs font-bold dark:border-slate-700 cursor-pointer"
+              >
+                Fechar
+              </button>
+              {(bootstrap?.pendingCustomOrders?.length ?? 0) > 0 && (
+                <button
+                  type="submit"
+                  disabled={settlingCustomOrder || !openSession}
+                  className="min-h-[40px] rounded-xl bg-emerald-600 px-5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {settlingCustomOrder ? 'Recebendo...' : 'Confirmar Recebimento'}
+                </button>
+              )}
+            </div>
+          </form>
         </div>
       )}
     </div>

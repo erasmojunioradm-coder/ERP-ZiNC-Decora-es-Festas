@@ -111,6 +111,14 @@ export function PosRentalReturnModal({
     if (!lookup?.allocation) return;
     setSubmitting(true);
     try {
+      const safeParseFee = (raw: string) => {
+        try {
+          return Math.max(0, parseBRLToCents(raw || '0'));
+        } catch {
+          return 0;
+        }
+      };
+
       const res = await apiFetch<{
         returnResult: {
           unitAssetCode: string;
@@ -126,8 +134,8 @@ export function PosRentalReturnModal({
           qrOrCode: qrInput.trim(),
           sessionId: openSessionId ?? null,
           itemCondition,
-          damageFeeCents: parseBRLToCents(damageFeeStr),
-          cleaningFeeCents: parseBRLToCents(cleaningFeeStr),
+          damageFeeCents: safeParseFee(damageFeeStr),
+          cleaningFeeCents: safeParseFee(cleaningFeeStr),
           deductFromDeposit,
           settleDifferenceMethod: settleDifferenceMethod || null,
           notes: notes.trim() || null,

@@ -121,7 +121,7 @@ export function DesignSystemPage() {
   const [confirmOpen, setConfirmOpen] = useState(false);
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-5">
       <PageHeader
         kicker="Conferência Visual · Etapa 2"
         title="Design System — ZiNC Decorações & Festas"
@@ -148,7 +148,7 @@ export function DesignSystemPage() {
         title="Identidade Visual e Acessibilidade"
         description="Fontes empacotadas offline (Plus Jakarta Sans + JetBrains Mono), contraste AA e controles salvos no navegador."
       >
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <div className="space-y-3">
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
               Cores principais
@@ -265,7 +265,7 @@ export function DesignSystemPage() {
         title="Campos de Entrada e Cartões do PDV (ProductTile)"
         description="MoneyInput com centavos inteiros, seletores de data e cartões de item prontos para toque."
       >
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <div className="space-y-4">
             <FormField
               label="MoneyInput (valor em centavos)"
@@ -449,7 +449,7 @@ export function DesignSystemPage() {
       >
         <Suspense
           fallback={
-            <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
               <Skeleton className="h-64 w-full" />
               <Skeleton className="h-64 w-full" />
             </div>

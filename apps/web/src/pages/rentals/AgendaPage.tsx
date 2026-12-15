@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import {useMemo, useState, type FormEvent} from 'react';
+import {CustomOrderDetailModal} from '../../components/custom-orders/CustomOrderDetailModal.js';
 import {MaintenanceOrderModal} from '../../components/rentals/MaintenanceOrderModal.js';
 import {RentalFormModal} from '../../components/rentals/RentalFormModal.js';
 import {RentalOperationModal} from '../../components/rentals/RentalOperationModal.js';
@@ -149,6 +150,7 @@ export function AgendaPage() {
   const [newRentalOpen, setNewRentalOpen] = useState(false);
   const [newMaintOpen, setNewMaintOpen] = useState(false);
   const [selectedRentalId, setSelectedRentalId] = useState<string | null>(null);
+  const [selectedCustomOrderId, setSelectedCustomOrderId] = useState<string | null>(null);
   const [dragPayload, setDragPayload] = useState<DragPayload | null>(null);
   const [blockModal, setBlockModal] = useState<SelectedBlockModalState | null>(null);
 
@@ -345,7 +347,7 @@ export function AgendaPage() {
   }, [blockModal, units]);
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-4">
       <PageHeader
         kicker="Agenda Integrada & Disponibilidade"
         title="Agenda da Loja e Linha do Tempo das Peças"
@@ -357,7 +359,7 @@ export function AgendaPage() {
                 <button
                   type="button"
                   onClick={() => setNewMaintOpen(true)}
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 text-xs font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300 cursor-pointer"
+                  className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 text-xs font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300 cursor-pointer"
                 >
                   <Wrench className="h-4 w-4" />
                   Bloquear p/ Manutenção
@@ -365,7 +367,7 @@ export function AgendaPage() {
                 <button
                   type="button"
                   onClick={() => setNewRentalOpen(true)}
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-violet-600 px-4 text-sm font-semibold text-white hover:bg-violet-700 cursor-pointer"
+                  className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-violet-600 px-4 text-sm font-semibold text-white hover:bg-violet-700 cursor-pointer"
                 >
                   <Plus className="h-4 w-4" />
                   Nova Reserva
@@ -377,7 +379,7 @@ export function AgendaPage() {
       />
 
       {/* Controles da Agenda */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-slate-800 dark:bg-slate-950">
           {[
             {id: 'gantt', label: 'Gantt por Peça', icon: GanttChartSquare},
@@ -489,10 +491,10 @@ export function AgendaPage() {
               description="Cadastre itens de locação e unidades seriadas em Catálogo -> Acervo de Locação para visualizar a linha do tempo."
             />
           ) : (
-            <div className="overflow-x-auto pb-2">
+            <div className="max-h-[62vh] overflow-auto pb-2">
               <div className="min-w-[980px]">
                 {/* Cabeçalho de dias */}
-                <div className="grid grid-cols-[240px_repeat(14,minmax(46px,1fr))] border-b border-slate-200 pb-2 text-[11px] font-semibold text-slate-500 dark:border-slate-800">
+                <div className="sticky top-0 z-10 grid grid-cols-[240px_repeat(14,minmax(46px,1fr))] border-b border-slate-200 bg-white/95 pb-2 pt-1 text-[11px] font-semibold text-slate-500 backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/95">
                   <div className="pr-3">Peça / Patrimônio</div>
                   {ganttDays.map((day) => {
                     const isToday = day === todayIso;
@@ -543,10 +545,10 @@ export function AgendaPage() {
                       </div>
 
                       {ganttDays.map((dayIso) => {
-                        const dayRentals = unit.rentalBlocks.filter(
+                        const dayRentals = (unit.rentalBlocks ?? []).filter(
                           (b) => dayIso >= b.pickupDate && dayIso <= b.returnDate,
                         );
-                        const dayMaint = unit.maintenanceBlocks.filter(
+                        const dayMaint = (unit.maintenanceBlocks ?? []).filter(
                           (m) => dayIso >= m.startDate && dayIso <= m.expectedEndDate,
                         );
                         const activeBlock = dayRentals[0];
@@ -647,13 +649,16 @@ export function AgendaPage() {
                           type="button"
                           onClick={() => {
                             if (ev.rentalOrderId) setSelectedRentalId(ev.rentalOrderId);
+                            if (ev.customOrderId) setSelectedCustomOrderId(ev.customOrderId);
                           }}
                           className={`w-full rounded-lg border p-2 text-left text-[11px] transition-colors cursor-pointer ${
                             ev.isOverdue
                               ? 'border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200'
-                              : ev.eventType === 'MAINTENANCE'
-                                ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200'
-                                : 'border-slate-200 bg-white hover:border-violet-300 dark:border-slate-800 dark:bg-slate-900'
+                              : ev.eventType === 'CUSTOM_ORDER'
+                                ? 'border-pink-300 bg-pink-50 text-pink-950 dark:border-pink-900 dark:bg-pink-950/40 dark:text-pink-100'
+                                : ev.eventType === 'MAINTENANCE'
+                                  ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200'
+                                  : 'border-slate-200 bg-white hover:border-violet-300 dark:border-slate-800 dark:bg-slate-900'
                           }`}
                         >
                           <p className="font-mono text-[10px] font-bold">
@@ -719,15 +724,18 @@ export function AgendaPage() {
                         type="button"
                         onClick={() => {
                           if (ev.rentalOrderId) setSelectedRentalId(ev.rentalOrderId);
+                          if (ev.customOrderId) setSelectedCustomOrderId(ev.customOrderId);
                         }}
                         className={`block w-full truncate rounded px-1.5 py-0.5 text-left text-[10px] font-semibold cursor-pointer ${
                           ev.isOverdue
                             ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200'
-                            : ev.eventType === 'RETURN'
-                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200'
-                              : ev.eventType === 'MAINTENANCE'
-                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200'
-                                : 'bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-200'
+                            : ev.eventType === 'CUSTOM_ORDER'
+                              ? 'bg-pink-100 text-pink-800 dark:bg-pink-950 dark:text-pink-200'
+                              : ev.eventType === 'RETURN'
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200'
+                                : ev.eventType === 'MAINTENANCE'
+                                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200'
+                                  : 'bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-200'
                         }`}
                       >
                         {ev.time} {ev.title}
@@ -759,19 +767,23 @@ export function AgendaPage() {
             <div className="divide-y divide-slate-200 dark:divide-slate-800">
               {scheduleEvents.map((ev) => {
                 const badgeLabel =
-                  ev.eventType === 'DELIVERY_MOUNT'
-                    ? 'Entrega / Montagem'
-                    : ev.eventType === 'PICKUP'
-                      ? 'Retirada na loja'
-                      : ev.eventType === 'RETURN'
-                        ? ev.isOverdue
-                          ? 'Devolução ATRASADA'
-                          : 'Devolução'
-                        : 'Manutenção / Limpeza';
+                  ev.eventType === 'CUSTOM_ORDER'
+                    ? ev.isOverdue
+                      ? 'Encomenda ATRASADA'
+                      : 'Encomenda Sob Medida'
+                    : ev.eventType === 'DELIVERY_MOUNT'
+                      ? 'Entrega / Montagem'
+                      : ev.eventType === 'PICKUP'
+                        ? 'Retirada na loja'
+                        : ev.eventType === 'RETURN'
+                          ? ev.isOverdue
+                            ? 'Devolução ATRASADA'
+                            : 'Devolução'
+                          : 'Manutenção / Limpeza';
                 const badgeTone =
                   ev.isOverdue
                     ? 'danger'
-                    : ev.eventType === 'MAINTENANCE'
+                    : ev.eventType === 'MAINTENANCE' || ev.eventType === 'CUSTOM_ORDER'
                       ? 'warning'
                       : ev.eventType === 'RETURN'
                         ? 'success'
@@ -806,6 +818,15 @@ export function AgendaPage() {
                           Abrir
                         </button>
                       )}
+                      {ev.customOrderId && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCustomOrderId(ev.customOrderId!)}
+                          className="rounded-lg border border-pink-200 bg-pink-50 px-3 py-1.5 font-semibold text-pink-800 hover:bg-pink-100 dark:border-pink-800 dark:bg-pink-950/60 dark:text-pink-200 cursor-pointer"
+                        >
+                          Abrir Encomenda
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -823,7 +844,7 @@ export function AgendaPage() {
           aria-modal="true"
           aria-label={`Ações da reserva ${blockModal.block.code}`}
         >
-          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
               <div>
                 <p className="font-mono text-xs font-bold text-violet-700 dark:text-violet-300">
@@ -850,14 +871,20 @@ export function AgendaPage() {
                     {blockModal.unit.modelName}
                   </p>
                   <p className="text-slate-500">
-                    {RENTAL_DELIVERY_MODE_LABELS[blockModal.block.deliveryMode]} ·{' '}
+                    {RENTAL_DELIVERY_MODE_LABELS[blockModal.block.deliveryMode] ?? blockModal.block.deliveryMode} ·{' '}
                     {calculateRentalPeriodDays(blockModal.block.pickupDate, blockModal.block.returnDate)}{' '}
                     dia(s)
                   </p>
                 </div>
                 <StatusBadge
-                  tone={blockModal.block.isOverdue ? 'danger' : RENTAL_STATUS_META[blockModal.block.status].tone}
-                  label={RENTAL_STATUS_META[blockModal.block.status].label}
+                  tone={
+                    blockModal.block.isOverdue
+                      ? 'danger'
+                      : RENTAL_STATUS_META[blockModal.block.status]?.tone ?? 'neutral'
+                  }
+                  label={
+                    RENTAL_STATUS_META[blockModal.block.status]?.label ?? blockModal.block.status
+                  }
                 />
               </div>
 
@@ -980,6 +1007,14 @@ export function AgendaPage() {
       <MaintenanceOrderModal
         open={newMaintOpen}
         onClose={() => setNewMaintOpen(false)}
+      />
+
+      <CustomOrderDetailModal
+        orderId={selectedCustomOrderId}
+        onClose={() => setSelectedCustomOrderId(null)}
+        onChanged={() => {
+          void agendaQuery.refetch();
+        }}
       />
 
       {/* Oculta linter unused import caso RENTAL_MAINTENANCE_KIND_LABELS seja usado para tooltips futuros */}

@@ -181,7 +181,7 @@ export function QuoteDetailAndConvertModal({
       aria-labelledby="quote-detail-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
     >
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
           <div>
             <h2 id="quote-detail-title" className="text-lg font-bold text-slate-900 dark:text-white">
@@ -194,7 +194,8 @@ export function QuoteDetailAndConvertModal({
                   label={QUOTE_STATUS_META[quote.effectiveStatus]?.label ?? quote.status}
                 />
                 <span className="text-xs text-slate-500">
-                  {QUOTE_KIND_LABELS[quote.kind]} · {RENTAL_DELIVERY_MODE_LABELS[quote.deliveryMode]}
+                  {QUOTE_KIND_LABELS[quote.kind] ?? quote.kind} ·{' '}
+                  {RENTAL_DELIVERY_MODE_LABELS[quote.deliveryMode] ?? quote.deliveryMode}
                 </span>
               </div>
             )}
@@ -306,8 +307,8 @@ export function QuoteDetailAndConvertModal({
                 </p>
                 {!availability.allAvailable && (
                   <ul className="mt-2 list-disc pl-5 space-y-0.5">
-                    {availability.items
-                      .flatMap((i) => i.conflicts)
+                    {(availability.items ?? [])
+                      .flatMap((i) => i.conflicts ?? [])
                       .slice(0, 5)
                       .map((c, idx) => (
                         <li key={idx}>{c.description}</li>
@@ -319,7 +320,7 @@ export function QuoteDetailAndConvertModal({
 
             {/* Tabela de itens */}
             <div className="divide-y divide-slate-200 rounded-2xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
-              {quote.items.map((it) => (
+              {(quote.items ?? []).map((it) => (
                 <div key={it.id} className="flex items-center justify-between gap-3 p-3 text-xs">
                   <div className="flex items-center gap-3">
                     {it.photoDataUrl ? (
@@ -386,7 +387,7 @@ export function QuoteDetailAndConvertModal({
                         className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs hover:bg-violet-50 dark:hover:bg-violet-950/40 cursor-pointer"
                       >
                         <span className="font-semibold">{c.name}</span>
-                        <span className="text-slate-500">{c.document ?? c.phones[0]?.phone ?? ''}</span>
+                        <span className="text-slate-500">{c.document ?? c.phones?.[0]?.phone ?? ''}</span>
                       </button>
                     ))}
                   </div>

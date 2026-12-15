@@ -46,7 +46,7 @@ export function OndeFicaPage() {
   }, [filtered]);
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-5">
       <PageHeader
         kicker="Ajuda rápida · Registro único de menus"
         title="Onde fica cada função?"
@@ -126,7 +126,7 @@ export function OndeFicaPage() {
       </div>
 
       {/* Lista agrupada por rotina */}
-      <div className="space-y-6">
+      <div className="space-y-4">
         {grouped.length === 0 ? (
           <SectionCard title="Nenhum resultado">
             <p className="text-sm text-slate-600 dark:text-slate-300">

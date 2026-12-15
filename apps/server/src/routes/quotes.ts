@@ -6,6 +6,7 @@ import {
   calculateRentalPeriodDays,
   calculateRentalPeriodUnitPriceCents,
   ErrorCode,
+  evaluateCustomOrderDelay,
   formatBRL,
   generateQuotePdfBytes,
   parseIsoDateParts,
@@ -1511,7 +1512,7 @@ export function registerQuoteRoutes(app: FastifyInstance, prisma: PrismaClient):
     const search = (query.search ?? '').trim();
     const todayIso = todayIsoDateSP();
 
-    const [quotes, rentals] = await Promise.all([
+    const [quotes, rentals, customOrders] = await Promise.all([
       prisma.rentalQuote.findMany({
         where: search
           ? {
@@ -1543,6 +1544,23 @@ export function registerQuoteRoutes(app: FastifyInstance, prisma: PrismaClient):
         orderBy: {createdAt: 'desc'},
         take: 150,
       }),
+      prisma.customOrder.findMany({
+        where: {
+          stage: {not: 'CANCELLED'},
+          ...(search
+            ? {
+                OR: [
+                  {code: {contains: search}},
+                  {title: {contains: search}},
+                  {customerName: {contains: search}},
+                  {theme: {contains: search}},
+                ],
+              }
+            : {}),
+        },
+        orderBy: [{dueDate: 'asc'}, {createdAt: 'desc'}],
+        take: 150,
+      }),
     ]);
 
     const formattedQuotes = quotes.map((q) => formatQuoteSummary(q, todayIso));
@@ -1553,6 +1571,26 @@ export function registerQuoteRoutes(app: FastifyInstance, prisma: PrismaClient):
     const overdueRentals = rentals.filter(
       (r) =>
         ['PICKED_UP', 'IN_RENTAL', 'RETURNED'].includes(r.status) && r.returnDate < todayIso,
+    );
+
+    const formattedCustomOrders = customOrders.map((co) => ({
+      ...co,
+      delay: evaluateCustomOrderDelay({
+        stage: co.stage,
+        dueDate: co.dueDate,
+        dueTime: co.dueTime,
+        referenceDateIso: todayIso,
+      }),
+      startedAt: co.startedAt?.toISOString() ?? null,
+      readyAt: co.readyAt?.toISOString() ?? null,
+      deliveredAt: co.deliveredAt?.toISOString() ?? null,
+      closedAt: co.closedAt?.toISOString() ?? null,
+      cancelledAt: co.cancelledAt?.toISOString() ?? null,
+      createdAt: co.createdAt.toISOString(),
+      updatedAt: co.updatedAt.toISOString(),
+    }));
+    const activeCustomOrders = formattedCustomOrders.filter(
+      (co) => !['CLOSED', 'CANCELLED'].includes(co.stage),
     );
 
     return reply.status(200).send({
@@ -1566,6 +1604,9 @@ export function registerQuoteRoutes(app: FastifyInstance, prisma: PrismaClient):
         overdueReturnsCount: overdueRentals.length,
         openQuotesTotalCents: openQuotes.reduce((acc, q) => acc + q.totalCents, 0),
         activeRentalsTotalCents: activeRentals.reduce((acc, r) => acc + r.totalCents, 0),
+        activeCustomOrdersCount: activeCustomOrders.length,
+        overdueCustomOrdersCount: formattedCustomOrders.filter((co) => co.delay.isOverdue).length,
+        activeCustomOrdersTotalCents: activeCustomOrders.reduce((acc, co) => acc + co.totalCents, 0),
       },
       quotes: formattedQuotes,
       rentals: rentals.map((r) => ({
@@ -1575,7 +1616,7 @@ export function registerQuoteRoutes(app: FastifyInstance, prisma: PrismaClient):
         createdAt: r.createdAt.toISOString(),
         updatedAt: r.updatedAt.toISOString(),
       })),
-      customOrders: [],
+      customOrders: formattedCustomOrders,
     });
   });
 }

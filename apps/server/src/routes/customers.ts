@@ -467,45 +467,51 @@ export function registerCustomerRoutes(app: FastifyInstance, prisma: PrismaClien
         throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Cliente não encontrado.'});
       }
 
-      const [attachments, auditLogs, quotes, rentals, financeEntries, contracts, posSales] = await Promise.all([
-        prisma.attachment.findMany({
-          where: {entityType: 'CUSTOMER', entityId: id},
-          orderBy: {createdAt: 'desc'},
-        }),
-        prisma.auditLog.findMany({
-          where: {entityType: 'Customer', entityId: id},
-          orderBy: {createdAt: 'desc'},
-          take: 50,
-        }),
-        prisma.rentalQuote.findMany({
-          where: {customerId: id},
-          orderBy: {createdAt: 'desc'},
-          take: 50,
-        }),
-        prisma.rentalOrder.findMany({
-          where: {customerId: id},
-          include: {allocations: {select: {unitAssetCode: true}}},
-          orderBy: {createdAt: 'desc'},
-          take: 50,
-        }),
-        prisma.financeEntry.findMany({
-          where: {customerId: id, kind: 'RECEIVABLE', cancelledAt: null},
-          include: {installments: true},
-          orderBy: {createdAt: 'desc'},
-          take: 50,
-        }),
-        prisma.contract.findMany({
-          where: {customerId: id},
-          orderBy: {createdAt: 'desc'},
-          take: 50,
-        }),
-        prisma.posSale.findMany({
-          where: {customerId: id},
-          include: {items: {select: {id: true, name: true, quantity: true}}},
-          orderBy: {createdAt: 'desc'},
-          take: 50,
-        }),
-      ]);
+      const [attachments, auditLogs, quotes, rentals, customOrders, financeEntries, contracts, posSales] =
+        await Promise.all([
+          prisma.attachment.findMany({
+            where: {entityType: 'CUSTOMER', entityId: id},
+            orderBy: {createdAt: 'desc'},
+          }),
+          prisma.auditLog.findMany({
+            where: {entityType: 'Customer', entityId: id},
+            orderBy: {createdAt: 'desc'},
+            take: 50,
+          }),
+          prisma.rentalQuote.findMany({
+            where: {customerId: id},
+            orderBy: {createdAt: 'desc'},
+            take: 50,
+          }),
+          prisma.rentalOrder.findMany({
+            where: {customerId: id},
+            include: {allocations: {select: {unitAssetCode: true}}},
+            orderBy: {createdAt: 'desc'},
+            take: 50,
+          }),
+          prisma.customOrder.findMany({
+            where: {customerId: id},
+            orderBy: {createdAt: 'desc'},
+            take: 50,
+          }),
+          prisma.financeEntry.findMany({
+            where: {customerId: id, kind: 'RECEIVABLE', cancelledAt: null},
+            include: {installments: true},
+            orderBy: {createdAt: 'desc'},
+            take: 50,
+          }),
+          prisma.contract.findMany({
+            where: {customerId: id},
+            orderBy: {createdAt: 'desc'},
+            take: 50,
+          }),
+          prisma.posSale.findMany({
+            where: {customerId: id},
+            include: {items: {select: {id: true, name: true, quantity: true}}},
+            orderBy: {createdAt: 'desc'},
+            take: 50,
+          }),
+        ]);
 
       let totalSpentCents = 0;
       let pendingCents = 0;
@@ -552,7 +558,7 @@ export function registerCustomerRoutes(app: FastifyInstance, prisma: PrismaClien
           posSalesCount: posSales.filter((s) => s.status !== 'CANCELLED').length,
           rentalsActiveCount,
           rentalsCompletedCount,
-          customOrdersCount: 0,
+          customOrdersCount: customOrders.filter((co) => co.stage !== 'CANCELLED').length,
           paymentsCount: payments.length,
           attachmentsCount: attachments.length,
         },
@@ -592,7 +598,18 @@ export function registerCustomerRoutes(app: FastifyInstance, prisma: PrismaClien
           totalCents: r.totalCents,
           unitsCount: r.allocations.length,
         })),
-        customOrders: [],
+        customOrders: customOrders.map((co) => ({
+          id: co.id,
+          code: co.code,
+          orderType: co.orderType,
+          stage: co.stage,
+          title: co.title,
+          dueDate: co.dueDate,
+          dueTime: co.dueTime,
+          totalCents: co.totalCents,
+          signalPaidCents: co.signalPaidCents,
+          remainingCents: co.remainingCents,
+        })),
         payments,
         auditEvents: auditLogs.map((a) => ({
           id: a.id,

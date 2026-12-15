@@ -326,7 +326,7 @@ export function SystemConfigPage({
   const breadcrumbs = getDiagnosticsSnapshot().breadcrumbs.slice(-20).reverse();
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-5">
       <CrashSimulator shouldCrash={triggerCrash} />
 
       <PageHeader
@@ -352,7 +352,7 @@ export function SystemConfigPage({
       />
 
       {/* Cartões de resumo rápido */}
-      <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <StatCard
           label="Servidor Fastify"
           value={serverOnline ? `Porta ${health?.port ?? 4320}` : 'Offline'}
@@ -427,7 +427,7 @@ export function SystemConfigPage({
       </div>
 
       {activeTab === 'diagnostics' ? (
-        <div className="space-y-6">
+        <div className="space-y-4">
           {!canViewDiagnostics ? (
             <SectionCard
               title="Acesso restrito ao diagnóstico técnico"
@@ -530,7 +530,7 @@ export function SystemConfigPage({
                     <p className="py-6 text-center text-xs text-slate-500">
                       Carregando registros de diagnóstico...
                     </p>
-                  ) : !errorsQuery.data || errorsQuery.data.errors.length === 0 ? (
+                  ) : (errorsQuery.data?.errors?.length ?? 0) === 0 ? (
                     <div className="rounded-2xl border border-dashed border-slate-200 p-8 text-center dark:border-slate-800">
                       <CheckCircle2 className="mx-auto h-8 w-8 text-emerald-500" />
                       <p className="mt-2 text-sm font-semibold text-slate-800 dark:text-slate-100">
@@ -542,7 +542,7 @@ export function SystemConfigPage({
                       </p>
                     </div>
                   ) : (
-                    errorsQuery.data.errors.map((err) => {
+                    (errorsQuery.data?.errors ?? []).map((err) => {
                       const isExpanded = expandedId === err.id;
                       return (
                         <div
@@ -710,7 +710,7 @@ export function SystemConfigPage({
           )}
         </div>
       ) : (
-        <div className="space-y-8">
+        <div className="space-y-5">
           {/* Modo de execução e rede */}
           <SectionCard
             title="Modo de Execução (Servidor / Cliente)"
@@ -734,7 +734,7 @@ export function SystemConfigPage({
               )
             }
           >
-            <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="space-y-3 rounded-xl border border-slate-200 p-4 dark:border-slate-800">
                 <h3 className="text-sm font-semibold">Testar conexão com Servidor (IP:porta)</h3>
                 <div className="flex flex-col gap-2 sm:flex-row">
@@ -794,7 +794,7 @@ export function SystemConfigPage({
             description="Conferência direta do cálculo exato em centavos e validação oficial de CPF e CNPJ."
             action={<ShieldCheck className="h-5 w-5 text-violet-600" />}
           >
-            <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="space-y-3 rounded-xl border border-slate-200 p-4 dark:border-slate-800">
                 <h3 className="text-sm font-semibold">Rateio exato em centavos (BRL)</h3>
                 <div className="grid grid-cols-2 gap-3">

@@ -116,7 +116,7 @@ export function PatrimonioPage() {
   const assetAlertsList = useMemo(
     () =>
       (data?.assets ?? []).flatMap((asset) =>
-        asset.alerts.map((al) => ({
+        (asset.alerts ?? []).map((al) => ({
           id: `${asset.id}-${al.kind}-${al.dueDate ?? ''}`,
           assetId: asset.id,
           assetCode: asset.assetCode,
@@ -179,14 +179,14 @@ export function PatrimonioPage() {
       key: 'bookValueCents',
       header: 'Valor Contábil',
       align: 'right',
-      accessor: (r) => r.depreciation.bookValueCents,
+      accessor: (r) => r.depreciation?.bookValueCents ?? 0,
       render: (r) => (
         <div className="text-right font-mono tabular-nums">
           <p className="text-xs font-bold text-slate-900 dark:text-white">
-            {formatBRL(r.depreciation.bookValueCents)}
+            {formatBRL(r.depreciation?.bookValueCents ?? 0)}
           </p>
           <p className="text-[11px] text-amber-700 dark:text-amber-300">
-            Deprec. {formatBRL(r.depreciation.accumulatedDepreciationCents)}
+            Deprec. {formatBRL(r.depreciation?.accumulatedDepreciationCents ?? 0)}
           </p>
         </div>
       ),
@@ -197,9 +197,12 @@ export function PatrimonioPage() {
       accessor: (r) => r.status,
       render: (r) => (
         <div className="flex flex-col items-start gap-1">
-          <StatusBadge label={r.statusMeta.label} tone={r.statusMeta.tone} />
+          <StatusBadge
+            label={r.statusMeta?.label ?? r.status}
+            tone={r.statusMeta?.tone ?? 'neutral'}
+          />
           <span className="text-[11px] text-slate-500">
-            {FIXED_ASSET_CONSERVATION_LABELS[r.conservationState]}
+            {FIXED_ASSET_CONSERVATION_LABELS[r.conservationState] ?? r.conservationState}
           </span>
         </div>
       ),
@@ -341,7 +344,7 @@ export function PatrimonioPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-4">
       <PageHeader
         kicker="Patrimônio Próprio da ZiNC Decorações & Festas"
         title="Inventário Patrimonial da Loja"
@@ -389,34 +392,34 @@ export function PatrimonioPage() {
         }
       />
 
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <section className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="Bens Ativos na Loja"
-          value={String(data?.summary.activeCount ?? 0)}
-          hint={`${data?.summary.maintenanceCount ?? 0} em manutenção`}
+          value={String(data?.summary?.activeCount ?? 0)}
+          hint={`${data?.summary?.maintenanceCount ?? 0} em manutenção`}
           icon={Building2}
           tone="violet"
         />
         <StatCard
           label="Valor de Aquisição"
-          value={formatBRL(data?.summary.totalAcquisitionCostCents ?? 0)}
+          value={formatBRL(data?.summary?.totalAcquisitionCostCents ?? 0)}
           hint="Custo histórico dos bens em uso"
           icon={ShieldCheck}
           tone="neutral"
         />
         <StatCard
           label="Depreciação Acumulada"
-          value={formatBRL(data?.summary.totalAccumulatedDepreciationCents ?? 0)}
+          value={formatBRL(data?.summary?.totalAccumulatedDepreciationCents ?? 0)}
           hint="Cálculo demonstrativo configurável"
           icon={TrendingDown}
           tone="amber"
         />
         <StatCard
           label="Valor Contábil Líquido"
-          value={formatBRL(data?.summary.totalBookValueCents ?? 0)}
-          hint={`${data?.summary.alertsCount ?? 0} alerta(s) de garantia/seguro`}
+          value={formatBRL(data?.summary?.totalBookValueCents ?? 0)}
+          hint={`${data?.summary?.alertsCount ?? 0} alerta(s) de garantia/seguro`}
           icon={AlertTriangle}
-          tone={(data?.summary.alertsCount ?? 0) > 0 ? 'rose' : 'emerald'}
+          tone={(data?.summary?.alertsCount ?? 0) > 0 ? 'rose' : 'emerald'}
         />
       </section>
 
@@ -506,7 +509,7 @@ export function PatrimonioPage() {
       )}
 
       {tab === 'inventory' && (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           <SectionCard
             title="Iniciar Conferência Física"
             description="Gere a lista esperada da loja e confira lendo código ou QR Code."
@@ -582,7 +585,7 @@ export function PatrimonioPage() {
             )}
           </SectionCard>
 
-          <div className="lg:col-span-2">
+          <div className="min-w-0 lg:col-span-2">
             <SectionCard
               title={
                 activeSession
@@ -656,9 +659,9 @@ export function PatrimonioPage() {
                     </form>
                   )}
 
-                  <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-50 text-slate-500 dark:bg-slate-950">
+                  <div className="max-h-[52vh] overflow-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                    <table className="w-full min-w-[680px] text-left text-xs">
+                      <thead className="sticky top-0 z-10 bg-slate-50 text-slate-500 dark:bg-slate-950">
                         <tr>
                           <th className="px-3 py-2.5">Código</th>
                           <th className="px-3 py-2.5">Descrição</th>
@@ -668,7 +671,7 @@ export function PatrimonioPage() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                        {activeSession.items.map((item) => {
+                        {(activeSession.items ?? []).map((item) => {
                           const badgeMap: Record<
                             string,
                             {label: string; tone: 'success' | 'danger' | 'warning' | 'info'}
@@ -792,7 +795,7 @@ export function PatrimonioPage() {
                   (a) => a.category === (catKey as FixedAssetCategory) && a.status !== 'RETIRED',
                 );
                 const totalBook = items.reduce(
-                  (acc, a) => acc + a.depreciation.bookValueCents,
+                  (acc, a) => acc + (a.depreciation?.bookValueCents ?? 0),
                   0,
                 );
                 return (

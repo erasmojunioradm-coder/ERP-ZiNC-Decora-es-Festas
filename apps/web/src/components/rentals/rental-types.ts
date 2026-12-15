@@ -309,7 +309,7 @@ export interface AgendaGanttUnit {
 
 export interface AgendaScheduleEvent {
   id: string;
-  eventType: 'PICKUP' | 'DELIVERY_MOUNT' | 'RETURN' | 'MAINTENANCE';
+  eventType: 'PICKUP' | 'DELIVERY_MOUNT' | 'RETURN' | 'MAINTENANCE' | 'CUSTOM_ORDER';
   date: string;
   time: string;
   code: string;
@@ -318,6 +318,7 @@ export interface AgendaScheduleEvent {
   status: string;
   rentalOrderId?: string;
   maintenanceId?: string;
+  customOrderId?: string;
   isOverdue?: boolean;
 }
 
@@ -345,6 +346,9 @@ export interface OperationalSummaryResponse {
     maintenanceActive: number;
     unsignedContracts?: number;
     expiringContracts?: number;
+    customOrdersInProduction?: number;
+    customOrdersOverdue?: number;
+    customOrdersReady?: number;
   };
   unsignedContracts?: Array<{
     id: string;
@@ -384,6 +388,25 @@ export interface OperationalSummaryResponse {
     status: string;
     lateDays: number;
     unitsCount: number;
+  }>;
+  customOrdersList?: Array<{
+    id: string;
+    code: string;
+    title: string;
+    orderType: string;
+    stage: string;
+    customerName: string;
+    assignedName: string | null;
+    dueDate: string;
+    dueTime: string;
+    deliveryMode: string;
+    remainingCents: number;
+    delay: {
+      isOverdue: boolean;
+      isDueToday: boolean;
+      daysDiff: number;
+      label: string;
+    };
   }>;
   maintenanceList: Array<{
     id: string;

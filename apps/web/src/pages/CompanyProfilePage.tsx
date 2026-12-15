@@ -148,14 +148,14 @@ export function CompanyProfilePage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeader
         kicker="Administração · Empresa exclusiva desta instalação"
         title="Dados da ZiNC Decorações & Festas"
         subtitle="Cadastro oficial usado em recibos, contratos de locação, encomendas e chave Pix. Mudanças em CNPJ, Razão Social ou Regime Tributário exigem confirmação e auditoria."
       />
 
-      <form onSubmit={handleFormSubmit} className="space-y-6">
+      <form onSubmit={handleFormSubmit} className="space-y-4">
         <SectionCard
           title="Cadastro Completo da Loja"
           description="Preencha ou atualize livremente. Funciona mesmo sem internet."
@@ -189,7 +189,7 @@ export function CompanyProfilePage() {
           onClick={() => setConfirmSensitiveOpen(false)}
         >
           <div
-            className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+            className="max-h-[90vh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start gap-3">

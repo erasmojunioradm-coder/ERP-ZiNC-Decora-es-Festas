@@ -5,7 +5,7 @@ const LazyChartsShowcase = lazy(() => import('../components/ChartsShowcaseSectio
 
 export function PainelIndicadoresPage() {
   return (
-    <div className="space-y-8">
+    <div className="space-y-5">
       <PageHeader
         kicker="Agenda e Relatórios · Kit de Gráficos 2D"
         title="Painel de Indicadores"
@@ -18,7 +18,7 @@ export function PainelIndicadoresPage() {
       >
         <Suspense
           fallback={
-            <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
               <Skeleton className="h-72 w-full" />
               <Skeleton className="h-72 w-full" />
             </div>

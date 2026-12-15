@@ -111,7 +111,7 @@ export function LoginPage() {
   };
 
   return (
-    <div className="flex min-h-screen w-full items-center justify-center bg-[var(--zinc-canvas)] p-5 text-[var(--zinc-text)]">
+    <div className="flex min-h-full w-full items-center justify-center bg-[var(--zinc-canvas)] p-5 text-[var(--zinc-text)]">
       <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-7 shadow-xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center gap-3.5 border-b border-slate-100 pb-5 dark:border-slate-800">
           <div
@@ -358,7 +358,7 @@ export function MandatoryPasswordChangePage() {
   };
 
   return (
-    <div className="flex min-h-screen w-full items-center justify-center bg-[var(--zinc-canvas)] p-5 text-[var(--zinc-text)]">
+    <div className="flex min-h-full w-full items-center justify-center bg-[var(--zinc-canvas)] p-5 text-[var(--zinc-text)]">
       <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 shadow-xl dark:border-slate-800 dark:bg-slate-900">
         <h1 className="text-lg font-bold text-slate-900 dark:text-white">
           Troca de senha obrigatória

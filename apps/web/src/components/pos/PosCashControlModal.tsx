@@ -38,10 +38,11 @@ export function PosCashControlModal({
   const [submitting, setSubmitting] = useState(false);
 
   // Abrir caixa
+  const safeAccounts = accounts ?? [];
   const preferredAccount =
-    accounts.find((a) => a.accountType === 'POS_DRAWER') ??
-    accounts.find((a) => a.isDefault) ??
-    accounts[0];
+    safeAccounts.find((a) => a.accountType === 'POS_DRAWER') ??
+    safeAccounts.find((a) => a.isDefault) ??
+    safeAccounts[0];
   const [accountId, setAccountId] = useState(preferredAccount?.id ?? '');
   const [registerName, setRegisterName] = useState('Caixa Balcão 01');
   const [openingFloatStr, setOpeningFloatStr] = useState('0,00');
@@ -209,7 +210,7 @@ export function PosCashControlModal({
       aria-label="Controle de Caixa PDV"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4"
     >
-      <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
           <div>
             <h2 className="text-lg font-bold text-slate-900 dark:text-white">
@@ -285,7 +286,7 @@ export function PosCashControlModal({
                     className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-violet-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                   >
                     <option value="">Selecione a conta do caixa</option>
-                    {accounts.map((acc) => (
+                    {safeAccounts.map((acc) => (
                       <option key={acc.id} value={acc.id}>
                         {acc.name} (Saldo atual: {formatBRL(acc.balanceCents)})
                       </option>
@@ -507,23 +508,23 @@ export function PosCashControlModal({
                 </div>
                 <StatusBadge
                   tone={
-                    zReportResult.closingSummary.totalDifferenceCents === 0
+                    (zReportResult.closingSummary?.totalDifferenceCents ?? 0) === 0
                       ? 'success'
-                      : zReportResult.closingSummary.totalDifferenceCents > 0
+                      : (zReportResult.closingSummary?.totalDifferenceCents ?? 0) > 0
                         ? 'info'
                         : 'danger'
                   }
                   label={
-                    zReportResult.closingSummary.totalDifferenceCents === 0
+                    (zReportResult.closingSummary?.totalDifferenceCents ?? 0) === 0
                       ? 'Caixa batido (R$ 0,00)'
-                      : `Diferença: ${formatBRL(zReportResult.closingSummary.totalDifferenceCents)}`
+                      : `Diferença: ${formatBRL(zReportResult.closingSummary?.totalDifferenceCents ?? 0)}`
                   }
                 />
               </div>
 
-              <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+              <div className="max-h-64 overflow-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                <table className="w-full min-w-[480px] text-left text-xs">
+                  <thead className="sticky top-0 z-10 bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                     <tr>
                       <th className="px-3 py-2">Forma</th>
                       <th className="px-3 py-2 text-right">Esperado</th>
@@ -532,7 +533,7 @@ export function PosCashControlModal({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {zReportResult.closingSummary.methodBreakdown.map((row) => (
+                    {(zReportResult.closingSummary?.methodBreakdown ?? []).map((row) => (
                       <tr key={row.method}>
                         <td className="px-3 py-2 font-semibold">{row.label}</td>
                         <td className="px-3 py-2 text-right font-mono tabular-nums">

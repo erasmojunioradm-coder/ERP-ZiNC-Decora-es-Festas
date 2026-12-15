@@ -157,20 +157,22 @@ function toRentalForm(m: RentalModelItem): RentalFormState {
     theme: m.theme ?? '',
     characterOrPrint: m.characterOrPrint ?? '',
     material: m.material ?? '',
-    costCents: m.costCents,
-    rentalPercentText: (m.rentalPercentBps / 100).toFixed(2).replace('.', ','),
-    dailyPriceCents: m.dailyPriceCents,
+    costCents: Number.isFinite(m.costCents) ? m.costCents : 0,
+    rentalPercentText: ((Number.isFinite(m.rentalPercentBps) ? m.rentalPercentBps : 3000) / 100)
+      .toFixed(2)
+      .replace('.', ','),
+    dailyPriceCents: Number.isFinite(m.dailyPriceCents) ? m.dailyPriceCents : 0,
     weekendPriceCents: m.weekendPriceCents ?? 0,
     weekPriceCents: m.weekPriceCents ?? 0,
     packagePriceCents: m.packagePriceCents ?? 0,
-    replacementValueCents: m.replacementValueCents,
-    depositCents: m.depositCents,
-    lateFeeDailyCents: m.lateFeeDailyCents,
-    prepTurnoverHours: m.prepTurnoverHours,
+    replacementValueCents: Number.isFinite(m.replacementValueCents) ? m.replacementValueCents : 0,
+    depositCents: Number.isFinite(m.depositCents) ? m.depositCents : 0,
+    lateFeeDailyCents: Number.isFinite(m.lateFeeDailyCents) ? m.lateFeeDailyCents : 0,
+    prepTurnoverHours: Number.isFinite(m.prepTurnoverHours) ? m.prepTurnoverHours : 12,
     notes: m.notes ?? '',
     initialUnitsCount: 0,
     initialWarehouseLocation: '',
-    photos: m.photos.map((ph) => ({...ph})),
+    photos: (m.photos ?? []).map((ph) => ({...ph})),
   };
 }
 
@@ -551,9 +553,9 @@ export function RentalCatalogPage() {
       key: 'model',
       header: 'Peça de Locação / Specs',
       render: (row) => {
-        const cover = row.photos[0]?.dataUrl;
+        const cover = (row.photos ?? [])[0]?.dataUrl;
         return (
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             {cover ? (
               <img
                 src={cover}
@@ -619,7 +621,7 @@ export function RentalCatalogPage() {
           <button
             type="button"
             title="Imprimir etiquetas QR Code das unidades"
-            onClick={() => void handlePrintUnitLabelsPdf(row.units.map((u) => u.id))}
+            onClick={() => void handlePrintUnitLabelsPdf((row.units ?? []).map((u) => u.id))}
             className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-violet-700 dark:hover:bg-slate-800 cursor-pointer"
           >
             <Printer className="h-4 w-4" />
@@ -666,7 +668,7 @@ export function RentalCatalogPage() {
   );
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-4">
       <PageHeader
         title="Acervo de Locação"
         subtitle="Painéis, arcos, cilindros, bandejas e peças físicas com controle unitário por código patrimonial, QR Code, manutenção e valor de reposição."
@@ -723,7 +725,7 @@ export function RentalCatalogPage() {
         }
       />
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
         <StatCard
           label="Modelos no Acervo"
           value={String(models.length)}
@@ -742,7 +744,7 @@ export function RentalCatalogPage() {
       </div>
 
       <SectionCard title="Modelos e Unidades Patrimoniais">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-1 flex-wrap items-center gap-2.5">
             <div className="relative min-w-[240px] flex-1 max-w-md">
               <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -806,7 +808,7 @@ export function RentalCatalogPage() {
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
         >
-          <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
               <div>
                 <h2 className="text-lg font-bold text-slate-900 dark:text-white">
@@ -1084,7 +1086,7 @@ export function RentalCatalogPage() {
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
         >
-          <div className="max-h-[92vh] w-full max-w-5xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="max-h-[90vh] w-full max-w-5xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
               <div>
                 <p className="font-mono text-xs font-semibold text-violet-600">
@@ -1095,11 +1097,11 @@ export function RentalCatalogPage() {
                 </h2>
               </div>
               <div className="flex items-center gap-2">
-                {unitsModalModel.units.length > 0 && (
+                {(unitsModalModel.units ?? []).length > 0 && (
                   <button
                     type="button"
                     onClick={() =>
-                      void handlePrintUnitLabelsPdf(unitsModalModel.units.map((u) => u.id))
+                      void handlePrintUnitLabelsPdf((unitsModalModel.units ?? []).map((u) => u.id))
                     }
                     className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-violet-300 bg-violet-50 px-3 text-xs font-semibold text-violet-700 hover:bg-violet-100 cursor-pointer"
                   >
@@ -1159,12 +1161,12 @@ export function RentalCatalogPage() {
 
             {/* Lista de unidades */}
             <div className="mt-5 grid grid-cols-1 gap-3 md:grid-cols-2">
-              {unitsModalModel.units.length === 0 ? (
+              {(unitsModalModel.units ?? []).length === 0 ? (
                 <p className="col-span-2 rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
                   Nenhuma unidade física gerada ainda para este modelo.
                 </p>
               ) : (
-                unitsModalModel.units.map((unit) => {
+                (unitsModalModel.units ?? []).map((unit) => {
                   const st =
                     RENTAL_UNIT_STATUS_META[unit.status as RentalUnitStatus] ??
                     RENTAL_UNIT_STATUS_META.AVAILABLE;
@@ -1310,7 +1312,7 @@ export function RentalCatalogPage() {
                   </button>
                 </div>
                 <div className="mt-3 max-h-48 space-y-2 overflow-y-auto text-xs">
-                  {unitHistoryQuery.data.events.map((ev) => (
+                  {(unitHistoryQuery.data.events ?? []).map((ev) => (
                     <div
                       key={ev.id}
                       className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 dark:bg-slate-950"
@@ -1383,9 +1385,9 @@ export function RentalCatalogPage() {
                 </form>
               )}
 
-              {unitsModalModel.customerPrices.length > 0 && (
+              {(unitsModalModel.customerPrices ?? []).length > 0 && (
                 <div className="mt-3 divide-y divide-slate-200 rounded-xl border border-slate-200 text-xs dark:divide-slate-800 dark:border-slate-800">
-                  {unitsModalModel.customerPrices.map((cp) => (
+                  {(unitsModalModel.customerPrices ?? []).map((cp) => (
                     <div key={cp.id} className="flex items-center justify-between px-3 py-2">
                       <div>
                         <span className="font-semibold text-slate-900 dark:text-white">

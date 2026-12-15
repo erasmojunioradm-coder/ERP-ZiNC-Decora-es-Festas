@@ -50,14 +50,14 @@ export function AppShell({
     : undefined;
 
   return (
-    <div className="flex min-h-screen w-full overflow-x-hidden bg-[var(--zinc-canvas)] text-[var(--zinc-text)]">
+    <div className="flex h-screen w-screen overflow-hidden bg-[var(--zinc-canvas)] text-[var(--zinc-text)]">
       <Sidebar
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         counts={counts}
       />
 
-      <div className="flex min-w-0 flex-1 flex-col overflow-x-hidden">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <TopBar
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onOpenSearch={() => setSearchOpen(true)}
@@ -68,7 +68,7 @@ export function AppShell({
           isHealthError={isHealthError}
           onRetryConnection={onRetryConnection}
         />
-        <main className="w-full min-w-0 flex-1 overflow-x-hidden px-5 py-6">
+        <main className="min-h-0 w-full min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-4 py-3.5 sm:px-5 sm:py-4">
           {children}
         </main>
       </div>

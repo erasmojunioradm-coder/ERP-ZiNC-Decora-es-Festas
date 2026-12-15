@@ -63,19 +63,21 @@ export function MoneyInput({
 }: MoneyInputProps) {
   const autoId = useId();
   const inputId = id ?? autoId;
-  const [text, setText] = useState<string>(() => (valueCents / 100).toFixed(2).replace('.', ','));
+  const safeCents = Number.isFinite(valueCents) ? valueCents : 0;
+  const [text, setText] = useState<string>(() => (safeCents / 100).toFixed(2).replace('.', ','));
 
   useEffect(() => {
-    setText((valueCents / 100).toFixed(2).replace('.', ','));
-  }, [valueCents]);
+    setText((safeCents / 100).toFixed(2).replace('.', ','));
+  }, [safeCents]);
 
   const handleBlur = () => {
     try {
       const parsed = parseBRLToCents(text || '0');
-      onChangeCents(parsed);
-      setText((parsed / 100).toFixed(2).replace('.', ','));
+      const finalCents = Number.isFinite(parsed) ? parsed : safeCents;
+      onChangeCents(finalCents);
+      setText((finalCents / 100).toFixed(2).replace('.', ','));
     } catch {
-      setText((valueCents / 100).toFixed(2).replace('.', ','));
+      setText((safeCents / 100).toFixed(2).replace('.', ','));
     }
   };
 
@@ -93,8 +95,8 @@ export function MoneyInput({
         placeholder={placeholder}
         onChange={(e) => setText(e.target.value)}
         onBlur={handleBlur}
-        aria-label={`Valor em reais (${formatBRL(valueCents)})`}
-        className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white pl-10 pr-3.5 font-mono text-sm tabular-nums text-slate-900 focus:border-violet-600 focus:outline-none disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+        aria-label={`Valor em reais (${formatBRL(safeCents)})`}
+        className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white pl-10 pr-3.5 font-mono text-sm tabular-nums text-slate-900 focus:border-violet-600 focus:outline-none disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
       />
     </div>
   );

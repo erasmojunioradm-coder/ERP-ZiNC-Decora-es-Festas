@@ -113,10 +113,10 @@ export function ContasFluxoPage() {
     {
       key: 'account',
       header: 'Conta / Caixa',
-      accessor: (row) => row.account.name,
+      accessor: (row) => row.account?.name ?? '-',
       render: (row) => (
         <div className="text-xs">
-          <p className="font-medium text-slate-900 dark:text-white">{row.account.name}</p>
+          <p className="font-medium text-slate-900 dark:text-white">{row.account?.name ?? '-'}</p>
           {row.counterpartAccountName && (
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
               Contraparte: {row.counterpartAccountName}
@@ -176,7 +176,7 @@ export function ContasFluxoPage() {
     period === 'weekly' ? 'na semana' : period === 'annual' ? 'no ano' : 'no mês';
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeader
         kicker="Financeiro · ZiNC Decorações & Festas"
         title="Contas e Fluxo de Caixa"
@@ -313,8 +313,8 @@ export function ContasFluxoPage() {
       </div>
 
       {/* Gráficos 2D por período */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <div className="lg:col-span-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <div className="min-w-0 lg:col-span-2">
           <StackedColumnChart2D
             title={`Movimentação de caixa (${period === 'weekly' ? 'Semanal' : period === 'annual' ? 'Anual' : 'Mensal'})`}
             subtitle="Entradas confirmadas vs. saídas pagas no período selecionado"
@@ -325,26 +325,26 @@ export function ContasFluxoPage() {
             data={(data?.series ?? []).map((s) => ({
               label: s.label,
               values: {
-                entradas: s.inflowsCents / 100,
-                saidas: s.outflowsCents / 100,
+                entradas: Number.isFinite(s.inflowsCents) ? s.inflowsCents / 100 : 0,
+                saidas: Number.isFinite(s.outflowsCents) ? s.outflowsCents / 100 : 0,
               },
             }))}
-            valueFormatter={(val) => formatBRL(Math.round(val * 100))}
+            valueFormatter={(val) => formatBRL(Math.round((Number.isFinite(val) ? val : 0) * 100))}
             fileName={`fluxo-${period}-zinc.png`}
           />
         </div>
 
-        <div>
-          {(data?.expensesByCategory.length ?? 0) > 0 ? (
+        <div className="min-w-0">
+          {(data?.expensesByCategory?.length ?? 0) > 0 ? (
             <DonutChart2D
               title="Despesas pagas por categoria"
               subtitle={`Distribuição ${periodLabel}`}
               data={(data?.expensesByCategory ?? []).map((item) => ({
                 label: item.label,
-                value: item.valueCents / 100,
+                value: Number.isFinite(item.valueCents) ? item.valueCents / 100 : 0,
                 formattedValue: formatBRL(item.valueCents),
               }))}
-              valueFormatter={(val) => formatBRL(Math.round(val * 100))}
+              valueFormatter={(val) => formatBRL(Math.round((Number.isFinite(val) ? val : 0) * 100))}
               fileName={`despesas-categoria-${period}-zinc.png`}
             />
           ) : (
@@ -380,7 +380,7 @@ export function ContasFluxoPage() {
           )
         }
       >
-        {(data?.accounts.length ?? 0) === 0 ? (
+        {(data?.accounts?.length ?? 0) === 0 ? (
           <EmptyState
             title="Nenhuma conta ou gaveta cadastrada"
             description="Cadastre suas contas bancárias, gavetas do PDV ou use o assistente de Saldos Iniciais para começar o controle financeiro."
@@ -404,7 +404,7 @@ export function ContasFluxoPage() {
                       {acc.name}
                     </h3>
                     <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                      {FINANCE_ACCOUNT_TYPE_LABELS[acc.accountType]}
+                      {FINANCE_ACCOUNT_TYPE_LABELS[acc.accountType] ?? acc.accountType}
                       {acc.bankName ? ` · ${acc.bankName}` : ''}
                       {acc.isDefault ? ' · Padrão' : ''}
                     </p>

@@ -48,21 +48,27 @@ export function FinanceEntryFormModal({
     isStandaloneExpense ? 'PIX' : 'BOLETO',
   );
 
+  const costCenters = metadata?.costCenters ?? [];
+  const categories = metadata?.categories ?? [];
+  const accounts = metadata?.accounts ?? [];
+  const customers = metadata?.customers ?? [];
+  const suppliers = metadata?.suppliers ?? [];
+
   const defaultCostCenterId = useMemo(() => {
     if (isStandaloneExpense) {
       return (
-        metadata.costCenters.find((c) => c.code === 'DESPESAS_ADMIN')?.id ??
-        metadata.costCenters[0]?.id ??
+        costCenters.find((c) => c.code === 'DESPESAS_ADMIN')?.id ??
+        costCenters[0]?.id ??
         ''
       );
     }
-    return metadata.costCenters[0]?.id ?? '';
-  }, [isStandaloneExpense, metadata.costCenters]);
+    return costCenters[0]?.id ?? '';
+  }, [isStandaloneExpense, costCenters]);
 
   const [costCenterId, setCostCenterId] = useState(defaultCostCenterId);
   const [categoryId, setCategoryId] = useState(() => {
     const targetType = defaultKind === 'RECEIVABLE' ? 'REVENUE' : 'EXPENSE';
-    return metadata.categories.find((c) => c.type === targetType && c.active)?.id ?? '';
+    return categories.find((c) => c.type === targetType && c.active)?.id ?? '';
   });
   const [customerId, setCustomerId] = useState('');
   const [supplierId, setSupplierId] = useState('');
@@ -70,7 +76,7 @@ export function FinanceEntryFormModal({
   const [interestPctText, setInterestPctText] = useState('1,00');
   const [notes, setNotes] = useState('');
 
-  const activeAccounts = metadata.accounts.filter((a) => a.active);
+  const activeAccounts = accounts.filter((a) => a.active);
   const [settleNow, setSettleNow] = useState(false);
   const [settleAccountId, setSettleAccountId] = useState(
     activeAccounts.find((a) => a.isDefault)?.id ?? activeAccounts[0]?.id ?? '',
@@ -93,7 +99,7 @@ export function FinanceEntryFormModal({
 
   if (!open) return null;
 
-  const filteredCategories = metadata.categories.filter(
+  const filteredCategories = categories.filter(
     (c) => c.active && c.type === (kind === 'RECEIVABLE' ? 'REVENUE' : 'EXPENSE'),
   );
 
@@ -177,7 +183,7 @@ export function FinanceEntryFormModal({
       aria-label="Novo lançamento financeiro"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
     >
-      <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
             <ReceiptText className="h-5 w-5 text-violet-600 dark:text-violet-400" />
@@ -211,7 +217,7 @@ export function FinanceEntryFormModal({
                 type="button"
                 onClick={() => {
                   setKind('RECEIVABLE');
-                  const rev = metadata.categories.find((c) => c.type === 'REVENUE' && c.active);
+                  const rev = categories.find((c) => c.type === 'REVENUE' && c.active);
                   if (rev) setCategoryId(rev.id);
                 }}
                 className={`min-h-[44px] rounded-xl border px-4 text-xs font-bold transition-colors cursor-pointer ${
@@ -226,7 +232,7 @@ export function FinanceEntryFormModal({
                 type="button"
                 onClick={() => {
                   setKind('PAYABLE');
-                  const exp = metadata.categories.find((c) => c.type === 'EXPENSE' && c.active);
+                  const exp = categories.find((c) => c.type === 'EXPENSE' && c.active);
                   if (exp) setCategoryId(exp.id);
                 }}
                 className={`min-h-[44px] rounded-xl border px-4 text-xs font-bold transition-colors cursor-pointer ${
@@ -283,7 +289,7 @@ export function FinanceEntryFormModal({
                 className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-violet-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
               >
                 <option value="">Geral da Loja</option>
-                {metadata.costCenters
+                {costCenters
                   .filter((c) => c.active)
                   .map((cc) => (
                     <option key={cc.id} value={cc.id}>
@@ -317,7 +323,7 @@ export function FinanceEntryFormModal({
                   className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-violet-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                 >
                   <option value="">Sem cliente específico</option>
-                  {metadata.customers.map((c) => (
+                  {customers.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}
                     </option>
@@ -332,7 +338,7 @@ export function FinanceEntryFormModal({
                   className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-violet-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                 >
                   <option value="">Sem fornecedor específico</option>
-                  {metadata.suppliers.map((s) => (
+                  {suppliers.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.name}
                     </option>

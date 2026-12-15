@@ -52,6 +52,10 @@ export function DataTable<T>({
   emptyActionLabel,
   onEmptyAction,
 }: DataTableProps<T>) {
+  const safeData = useMemo(() => (Array.isArray(data) ? data : []), [data]);
+  const safeColumns = useMemo(() => (Array.isArray(columns) ? columns : []), [columns]);
+  const safePageSize = Math.max(1, Number.isFinite(pageSize) ? pageSize : 8);
+
   const [search, setSearch] = useState('');
   const [filterValue, setFilterValue] = useState('all');
   const [sortKey, setSortKey] = useState<string | null>(null);
@@ -59,53 +63,55 @@ export function DataTable<T>({
   const [page, setPage] = useState(1);
   const [showColumnMenu, setShowColumnMenu] = useState(false);
   const [visibleKeys, setVisibleKeys] = useState<string[]>(() =>
-    columns.filter((c) => c.defaultVisible !== false).map((c) => c.key),
+    safeColumns.filter((c) => c.defaultVisible !== false).map((c) => c.key),
   );
 
   const visibleColumns = useMemo(
-    () => columns.filter((col) => visibleKeys.includes(col.key)),
-    [columns, visibleKeys],
+    () => safeColumns.filter((col) => visibleKeys.includes(col.key)),
+    [safeColumns, visibleKeys],
   );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return data.filter((row) => {
+    return safeData.filter((row) => {
       if (filterOptions && onFilterValue && filterValue !== 'all') {
         if (onFilterValue(row) !== filterValue) return false;
       }
       if (!q) return true;
-      return columns.some((col) => {
+      return safeColumns.some((col) => {
         const raw = col.accessor
           ? col.accessor(row)
-          : (row as Record<string, unknown>)[col.key];
+          : (row as Record<string, unknown>)?.[col.key];
         return String(raw ?? '')
           .toLowerCase()
           .includes(q);
       });
     });
-  }, [data, search, filterOptions, onFilterValue, filterValue, columns]);
+  }, [safeData, search, filterOptions, onFilterValue, filterValue, safeColumns]);
 
   const sorted = useMemo(() => {
     if (!sortKey) return filtered;
-    const col = columns.find((c) => c.key === sortKey);
+    const col = safeColumns.find((c) => c.key === sortKey);
     if (!col) return filtered;
     const copy = [...filtered];
     copy.sort((a, b) => {
-      const va = col.accessor ? col.accessor(a) : (a as Record<string, unknown>)[col.key];
-      const vb = col.accessor ? col.accessor(b) : (b as Record<string, unknown>)[col.key];
+      const va = col.accessor ? col.accessor(a) : (a as Record<string, unknown>)?.[col.key];
+      const vb = col.accessor ? col.accessor(b) : (b as Record<string, unknown>)?.[col.key];
       if (typeof va === 'number' && typeof vb === 'number') {
-        return sortDir === 'asc' ? va - vb : vb - va;
+        const na = Number.isFinite(va) ? va : 0;
+        const nb = Number.isFinite(vb) ? vb : 0;
+        return sortDir === 'asc' ? na - nb : nb - na;
       }
       const sa = String(va ?? '');
       const sb = String(vb ?? '');
       return sortDir === 'asc' ? sa.localeCompare(sb, 'pt-BR') : sb.localeCompare(sa, 'pt-BR');
     });
     return copy;
-  }, [filtered, sortKey, sortDir, columns]);
+  }, [filtered, sortKey, sortDir, safeColumns]);
 
-  const totalPages = Math.max(1, Math.ceil(sorted.length / pageSize));
+  const totalPages = Math.max(1, Math.ceil(sorted.length / safePageSize));
   const safePage = Math.min(page, totalPages);
-  const paginated = sorted.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const paginated = sorted.slice((safePage - 1) * safePageSize, safePage * safePageSize);
 
   const toggleSort = (key: string) => {
     if (sortKey === key) {
@@ -216,7 +222,7 @@ export function DataTable<T>({
                 Colunas visíveis
               </p>
               <div className="space-y-1.5">
-                {columns.map((col) => (
+                {safeColumns.map((col) => (
                   <label
                     key={col.key}
                     className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
@@ -254,9 +260,9 @@ export function DataTable<T>({
           onAction={onEmptyAction}
         />
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+        <div className="max-h-[60vh] overflow-auto rounded-xl border border-slate-200 dark:border-slate-800">
           <table className="w-full border-collapse text-left text-sm">
-            <thead className="bg-slate-50 text-xs font-semibold text-slate-600 dark:bg-slate-950/70 dark:text-slate-300">
+            <thead className="sticky top-0 z-10 bg-slate-50/95 text-xs font-semibold text-slate-600 backdrop-blur dark:bg-slate-950/95 dark:text-slate-300">
               <tr>
                 {visibleColumns.map((col) => {
                   const alignClass =
@@ -268,7 +274,7 @@ export function DataTable<T>({
                   return (
                     <th
                       key={col.key}
-                      className={`border-b border-slate-200 px-4 py-3 whitespace-nowrap ${alignClass} dark:border-slate-800`}
+                      className={`border-b border-slate-200 px-3.5 py-2.5 whitespace-nowrap ${alignClass} dark:border-slate-800`}
                     >
                       {col.sortable !== false ? (
                         <button
@@ -305,12 +311,12 @@ export function DataTable<T>({
                       : String(
                           col.accessor
                             ? col.accessor(row)
-                            : ((row as Record<string, unknown>)[col.key] ?? ''),
+                            : ((row as Record<string, unknown>)?.[col.key] ?? ''),
                         );
                     return (
                       <td
                         key={col.key}
-                        className={`px-4 py-3 text-slate-700 dark:text-slate-200 ${alignClass}`}
+                        className={`px-3.5 py-2.5 text-slate-700 dark:text-slate-200 ${alignClass}`}
                       >
                         {content}
                       </td>

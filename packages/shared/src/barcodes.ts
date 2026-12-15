@@ -132,7 +132,7 @@ interface QrVersionSpec {
   alignmentCenters: number[];
 }
 
-// ECC Level M para Versões 1 a 6
+// ECC Level M para Versões 1 a 10 (suporta Pix EMV BR Code completo até ~213 bytes)
 const QR_VERSIONS_M: QrVersionSpec[] = [
   {version: 1, size: 21, dataCodewords: 16, ecPerBlock: 10, blocks: [16], alignmentCenters: []},
   {version: 2, size: 25, dataCodewords: 28, ecPerBlock: 16, blocks: [28], alignmentCenters: [6, 18]},
@@ -146,6 +146,38 @@ const QR_VERSIONS_M: QrVersionSpec[] = [
     ecPerBlock: 16,
     blocks: [27, 27, 27, 27],
     alignmentCenters: [6, 34],
+  },
+  {
+    version: 7,
+    size: 45,
+    dataCodewords: 124,
+    ecPerBlock: 18,
+    blocks: [31, 31, 31, 31],
+    alignmentCenters: [6, 22, 38],
+  },
+  {
+    version: 8,
+    size: 49,
+    dataCodewords: 154,
+    ecPerBlock: 22,
+    blocks: [38, 38, 39, 39],
+    alignmentCenters: [6, 24, 42],
+  },
+  {
+    version: 9,
+    size: 53,
+    dataCodewords: 182,
+    ecPerBlock: 22,
+    blocks: [36, 36, 36, 37, 37],
+    alignmentCenters: [6, 26, 46],
+  },
+  {
+    version: 10,
+    size: 57,
+    dataCodewords: 216,
+    ecPerBlock: 26,
+    blocks: [43, 43, 43, 43, 44],
+    alignmentCenters: [6, 28, 50],
   },
 ];
 
@@ -166,6 +198,34 @@ function createEmptyGrid(size: number): {modules: number[][]; reserved: boolean[
     modules: Array.from({length: size}, () => new Array<number>(size).fill(0)),
     reserved: Array.from({length: size}, () => new Array<boolean>(size).fill(false)),
   };
+}
+
+function encodeVersionInfo(version: number): number {
+  let rem = version << 12;
+  const poly = 0x1f25;
+  for (let bit = 17; bit >= 12; bit--) {
+    if ((rem >> bit) & 1) {
+      rem ^= poly << (bit - 12);
+    }
+  }
+  return (version << 12) | rem;
+}
+
+function applyVersionInfo(modules: number[][], reserved: boolean[][], version: number): void {
+  if (version < 7) return;
+  const size = modules.length;
+  const bits = encodeVersionInfo(version);
+  for (let i = 0; i < 18; i++) {
+    const bit = (bits >> i) & 1;
+    const a = Math.floor(i / 3);
+    const b = size - 11 + (i % 3);
+    // Bloco superior direito (6 linhas x 3 colunas)
+    reserved[a]![b] = true;
+    modules[a]![b] = bit;
+    // Bloco inferior esquerdo (3 linhas x 6 colunas)
+    reserved[b]![a] = true;
+    modules[b]![a] = bit;
+  }
 }
 
 function placeFinder(
@@ -297,14 +357,17 @@ function evaluatePenalty(modules: number[][]): number {
 
 export function generateQrMatrix(rawText: string): QrMatrix {
   const utf8Bytes = Array.from(new TextEncoder().encode(rawText || 'ZINC'));
-  const maxAllowed = 106; // Capacidade byte-mode versão 6 ECC-M
+  const maxAllowed = 213; // Capacidade byte-mode versão 10 ECC-M
   const bytes = utf8Bytes.slice(0, maxAllowed);
 
   const spec =
-    QR_VERSIONS_M.find((v) => v.dataCodewords >= Math.ceil((4 + 8 + bytes.length * 8 + 4) / 8)) ??
-    QR_VERSIONS_M[QR_VERSIONS_M.length - 1]!;
+    QR_VERSIONS_M.find((v) => {
+      const countBits = v.version >= 10 ? 16 : 8;
+      return v.dataCodewords >= Math.ceil((4 + countBits + bytes.length * 8 + 4) / 8);
+    }) ?? QR_VERSIONS_M[QR_VERSIONS_M.length - 1]!;
 
-  // Codificar fluxo de bits (Byte mode 0100 + count 8 bits + dados + terminator)
+  // Codificar fluxo de bits (Byte mode 0100 + count 8 ou 16 bits + dados + terminator)
+  const countBits = spec.version >= 10 ? 16 : 8;
   const bitBuffer: number[] = [];
   const pushBits = (val: number, len: number) => {
     for (let i = len - 1; i >= 0; i--) {
@@ -313,7 +376,7 @@ export function generateQrMatrix(rawText: string): QrMatrix {
   };
 
   pushBits(0b0100, 4);
-  pushBits(bytes.length, 8);
+  pushBits(bytes.length, countBits);
   for (const b of bytes) pushBits(b, 8);
   const maxDataBits = spec.dataCodewords * 8;
   const terminator = Math.min(4, maxDataBits - bitBuffer.length);
@@ -383,6 +446,9 @@ export function generateQrMatrix(rawText: string): QrMatrix {
       placeAlignment(baseModules, reserved, r, c);
     }
   }
+
+  // Version info (Versões >= 7)
+  applyVersionInfo(baseModules, reserved, spec.version);
 
   // Reservar áreas de formato
   for (let i = 0; i < 9; i++) {

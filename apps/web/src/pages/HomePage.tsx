@@ -51,6 +51,7 @@ export function HomePage({
     Boolean(user?.isOwner) ||
     hasPermission('dashboard:view') ||
     hasPermission('rentals:view') ||
+    hasPermission('orders:view') ||
     hasPermission('agenda:view') ||
     hasPermission('pos:operate');
 
@@ -134,7 +135,7 @@ export function HomePage({
   ].filter((item) => hasPermission(item.permission));
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-5">
       <PageHeader
         kicker={`${SYSTEM_CONSTANTS.COMPANY_DISPLAY_NAME} · Olá, ${user?.name ?? 'equipe'} (${user?.roleName ?? 'Loja'})`}
         title="Hoje na Loja"
@@ -185,13 +186,13 @@ export function HomePage({
       )}
 
       {/* Indicadores próprios da Loja */}
-      <section aria-label="Indicadores da loja" className="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-4">
+      <section aria-label="Indicadores da loja" className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="Servidor e Banco Local"
           value={serverOnline ? `v${health?.version ?? '0.1.0'}` : 'Offline'}
           hint={
             serverOnline
-              ? `Esquema ${health?.schemaVersion} · SQLite ${health?.journalMode.toUpperCase()}`
+              ? `Esquema ${health?.schemaVersion ?? '-'} · SQLite ${(health?.journalMode ?? 'wal').toUpperCase()}`
               : 'Clique para verificar conexão'
           }
           icon={Server}
@@ -200,34 +201,38 @@ export function HomePage({
         />
         <StatCard
           label="Alertas de Estoque e Patrimônio"
-          value={String(alertsData?.totals.totalAlerts ?? 0)}
+          value={String(alertsData?.totals?.totalAlerts ?? 0)}
           hint={
-            alertsData && alertsData.totals.totalAlerts > 0
-              ? `${alertsData.totals.lowStockCount} reposição · ${alertsData.totals.lotAlertsCount} validade · ${alertsData.totals.assetAlertsCount} patrimônio`
+            alertsData && (alertsData.totals?.totalAlerts ?? 0) > 0
+              ? `${alertsData.totals?.lowStockCount ?? 0} reposição · ${alertsData.totals?.lotAlertsCount ?? 0} validade · ${alertsData.totals?.assetAlertsCount ?? 0} patrimônio`
               : 'Tudo em dia sem vencimentos próximos'
           }
           icon={AlertTriangle}
-          tone={(alertsData?.totals.totalAlerts ?? 0) > 0 ? 'amber' : 'emerald'}
+          tone={(alertsData?.totals?.totalAlerts ?? 0) > 0 ? 'amber' : 'emerald'}
           onClick={() => navigate('/estoque')}
         />
         <StatCard
           label="Retiradas / Devoluções Hoje"
-          value={String(rentalSummary?.counts.todayPickupsReturns ?? 0)}
+          value={String(rentalSummary?.counts?.todayPickupsReturns ?? 0)}
           hint={
             rentalSummary
-              ? `${rentalSummary.todayPickups.length} saída(s) · ${rentalSummary.todayReturns.length} retorno(s)${rentalSummary.counts.overdueReturns > 0 ? ` · ${rentalSummary.counts.overdueReturns} atrasada(s)` : ''}`
+              ? `${rentalSummary.todayPickups?.length ?? 0} saída(s) · ${rentalSummary.todayReturns?.length ?? 0} retorno(s)${(rentalSummary.counts?.overdueReturns ?? 0) > 0 ? ` · ${rentalSummary.counts?.overdueReturns ?? 0} atrasada(s)` : ''}`
               : 'Agenda integrada de locações'
           }
           icon={CalendarClock}
-          tone={(rentalSummary?.counts.overdueReturns ?? 0) > 0 ? 'rose' : 'violet'}
+          tone={(rentalSummary?.counts?.overdueReturns ?? 0) > 0 ? 'rose' : 'violet'}
           onClick={() => navigate('/agenda')}
         />
         <StatCard
           label="Encomendas em Produção"
-          value="0"
-          hint="Pedidos no kanban a partir da Etapa 12"
+          value={String(rentalSummary?.counts?.customOrdersInProduction ?? 0)}
+          hint={
+            rentalSummary
+              ? `${rentalSummary.counts?.customOrdersReady ?? 0} pronta(s)${(rentalSummary.counts?.customOrdersOverdue ?? 0) > 0 ? ` · ${rentalSummary.counts?.customOrdersOverdue ?? 0} atrasada(s)` : ''}`
+              : 'Arcos, painéis e personalizados'
+          }
           icon={FolderKanban}
-          tone="rose"
+          tone={(rentalSummary?.counts?.customOrdersOverdue ?? 0) > 0 ? 'rose' : 'amber'}
           onClick={() => navigate('/encomendas')}
         />
       </section>
@@ -245,7 +250,7 @@ export function HomePage({
                   onClick={() => navigate('/contratos')}
                   className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-violet-700 hover:bg-violet-50 dark:border-slate-700 dark:text-violet-300 cursor-pointer"
                 >
-                  Contratos ({rentalSummary?.counts.unsignedContracts ?? 0} pendente(s))
+                  Contratos ({rentalSummary?.counts?.unsignedContracts ?? 0} pendente(s))
                 </button>
               )}
               <button
@@ -266,18 +271,19 @@ export function HomePage({
           }
         >
           {!rentalSummary ||
-          (rentalSummary.todayPickups.length === 0 &&
-            rentalSummary.todayReturns.length === 0 &&
-            rentalSummary.overdueList.length === 0 &&
-            rentalSummary.maintenanceList.length === 0 &&
+          ((rentalSummary.todayPickups?.length ?? 0) === 0 &&
+            (rentalSummary.todayReturns?.length ?? 0) === 0 &&
+            (rentalSummary.overdueList?.length ?? 0) === 0 &&
+            (rentalSummary.maintenanceList?.length ?? 0) === 0 &&
+            (rentalSummary.customOrdersList?.length ?? 0) === 0 &&
             (rentalSummary.unsignedContracts?.length ?? 0) === 0 &&
-            (rentalSummary.counts.expiringContracts ?? 0) === 0) ? (
+            (rentalSummary.counts?.expiringContracts ?? 0) === 0) ? (
             <p className="text-sm text-slate-500 dark:text-slate-400">
-              Nenhuma retirada, devolução pendente ou manutenção em aberto hoje.
+              Nenhuma retirada, devolução pendente, encomenda ativa ou manutenção em aberto hoje.
             </p>
           ) : (
             <div className="divide-y divide-slate-200 dark:divide-slate-800">
-              {rentalSummary.overdueList.slice(0, 5).map((item) => (
+              {(rentalSummary.overdueList ?? []).slice(0, 5).map((item) => (
                 <div
                   key={`overdue-${item.id}`}
                   className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
@@ -293,7 +299,7 @@ export function HomePage({
                   <StatusBadge label="Devolução atrasada" tone="danger" />
                 </div>
               ))}
-              {rentalSummary.todayPickups.slice(0, 5).map((item) => (
+              {(rentalSummary.todayPickups ?? []).slice(0, 5).map((item) => (
                 <div
                   key={`pickup-${item.id}`}
                   className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
@@ -309,7 +315,7 @@ export function HomePage({
                   <StatusBadge label="Saída prevista" tone="info" />
                 </div>
               ))}
-              {rentalSummary.todayReturns.slice(0, 5).map((item) => (
+              {(rentalSummary.todayReturns ?? []).slice(0, 5).map((item) => (
                 <div
                   key={`return-${item.id}`}
                   className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
@@ -325,7 +331,7 @@ export function HomePage({
                   <StatusBadge label="Retorno esperado" tone="success" />
                 </div>
               ))}
-              {rentalSummary.maintenanceList.slice(0, 4).map((m) => (
+              {(rentalSummary.maintenanceList ?? []).slice(0, 4).map((m) => (
                 <div
                   key={`maint-${m.id}`}
                   className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
@@ -362,7 +368,41 @@ export function HomePage({
                   />
                 </div>
               ))}
-              {(rentalSummary.counts.expiringContracts ?? 0) > 0 && (
+              {(rentalSummary.customOrdersList ?? []).slice(0, 5).map((co) => (
+                <div
+                  key={`custom-order-${co.id}`}
+                  className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                >
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/encomendas')}
+                      className={`font-semibold hover:underline cursor-pointer ${
+                        co.delay?.isOverdue
+                          ? 'text-rose-700 dark:text-rose-300'
+                          : 'text-slate-900 dark:text-white'
+                      }`}
+                    >
+                      Encomenda {co.code} — {co.title} ({co.customerName})
+                    </button>
+                    <p className="text-slate-500">
+                      Entrega: {co.dueDate} ({co.dueTime})
+                      {co.assignedName ? ` · Resp.: ${co.assignedName}` : ''}
+                    </p>
+                  </div>
+                  <StatusBadge
+                    label={
+                      co.delay?.isOverdue
+                        ? co.delay.label
+                        : co.stage === 'READY'
+                          ? 'Pronta p/ entrega'
+                          : 'Em produção'
+                    }
+                    tone={co.delay?.isOverdue ? 'danger' : co.stage === 'READY' ? 'success' : 'warning'}
+                  />
+                </div>
+              ))}
+              {(rentalSummary.counts?.expiringContracts ?? 0) > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
                   <div>
                     <button
@@ -370,7 +410,7 @@ export function HomePage({
                       onClick={() => navigate('/contratos')}
                       className="font-semibold text-violet-700 hover:underline dark:text-violet-300 cursor-pointer"
                     >
-                      {rentalSummary.counts.expiringContracts} contrato(s) ativo(s) vencendo nos próximos 7 dias
+                      {rentalSummary.counts?.expiringContracts ?? 0} contrato(s) ativo(s) vencendo nos próximos 7 dias
                     </button>
                   </div>
                   <StatusBadge label="A vencer" tone="info" />
@@ -409,13 +449,13 @@ export function HomePage({
             </div>
           }
         >
-          {!alertsData || alertsData.totals.totalAlerts === 0 ? (
+          {!alertsData || (alertsData.totals?.totalAlerts ?? 0) === 0 ? (
             <p className="text-sm text-slate-500 dark:text-slate-400">
               Nenhum alerta pendente no momento — estoques mínimos, validades de lotes, garantias e seguros estão sob controle.
             </p>
           ) : (
             <div className="divide-y divide-slate-200 dark:divide-slate-800">
-              {alertsData.lowStockAlerts.slice(0, 5).map((item) => (
+              {(alertsData.lowStockAlerts ?? []).slice(0, 5).map((item) => (
                 <div
                   key={`low-${item.id}`}
                   className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
@@ -432,7 +472,7 @@ export function HomePage({
                   <StatusBadge label="Estoque abaixo do mínimo" tone="warning" />
                 </div>
               ))}
-              {alertsData.lotAlerts.slice(0, 5).map((lot) => (
+              {(alertsData.lotAlerts ?? []).slice(0, 5).map((lot) => (
                 <div
                   key={`lot-${lot.id}`}
                   className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
@@ -455,7 +495,7 @@ export function HomePage({
                   />
                 </div>
               ))}
-              {alertsData.assetAlerts.slice(0, 5).map((asset, i) => (
+              {(alertsData.assetAlerts ?? []).slice(0, 5).map((asset, i) => (
                 <div
                   key={`asset-${asset.assetId}-${asset.kind}-${i}`}
                   className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"

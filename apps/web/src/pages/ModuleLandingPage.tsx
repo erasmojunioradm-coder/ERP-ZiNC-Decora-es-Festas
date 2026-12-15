@@ -6,7 +6,7 @@ export function ModuleLandingPage({entry}: {entry: MenuEntry}) {
   const navigate = useNavigate();
   const group = getGroupById(entry.group);
   return (
-    <div className="space-y-8">
+    <div className="min-w-0 space-y-4">
       <PageHeader
         kicker={`${group.label} · Aba ${entry.tabLabel} · Previsto na ${entry.stageLabel}`}
         title={entry.label}

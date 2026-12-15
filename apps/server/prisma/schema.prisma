@@ -75,9 +75,11 @@ model Employee {
 
   userAccount  User?
   fixedAssets  FixedAsset[]
-  rentalQuotes RentalQuote[]
-  rentalOrders RentalOrder[]
-  posSales     PosSale[]
+  rentalQuotes         RentalQuote[]
+  rentalOrders         RentalOrder[]
+  posSales             PosSale[]
+  customOrdersAssigned CustomOrder[] @relation("CustomOrderAssigned")
+  customOrdersSeller   CustomOrder[] @relation("CustomOrderSeller")
 }
 
 model Role {
@@ -281,6 +283,9 @@ model Customer {
   posSales           PosSale[]
   posSuspendedCarts  PosSuspendedCart[]
   posSaleReturns     PosSaleReturn[]
+  customOrders       CustomOrder[]
+  pixCharges         PixCharge[]
+  fiscalDocuments    FiscalDocument[]
 
   @@index([documentNormalized])
   @@index([name])
@@ -774,6 +779,8 @@ model FinanceAccount {
   cashMovements    FinanceCashMovement[]
   posCashSessions  PosCashSession[]
   posCashMovements PosCashMovement[]
+  paymentTerminals PaymentTerminal[]
+  pixCharges       PixCharge[]
 
   @@index([active, accountType])
 }
@@ -816,6 +823,10 @@ model FinanceEntry {
   rentalMaintenances  RentalMaintenanceOrder[]
   contracts           Contract[]
   posSales            PosSale[]
+  customOrders        CustomOrder[]
+  pixCharges          PixCharge[]
+  cardFeeLogs         CardTransactionFeeLog[] @relation("CardFeeSourceEntry")
+  cardFeeExpenses     CardTransactionFeeLog[] @relation("CardFeeExpenseEntry")
 
   @@index([kind, origin, createdAt])
   @@index([customerId])
@@ -1046,9 +1057,10 @@ model ConsumableItem {
 
   preferredSupplier  Supplier?                 @relation(fields: [preferredSupplierId], references: [id], onDelete: SetNull)
   lots               InventoryLot[]
-  stockMovements     StockMovement[]
-  inventoryLines     StockInventoryCountLine[]
-  purchaseOrderItems PurchaseOrderItem[]
+  stockMovements       StockMovement[]
+  inventoryLines       StockInventoryCountLine[]
+  purchaseOrderItems   PurchaseOrderItem[]
+  customOrderMaterials CustomOrderMaterial[]
 
   @@index([name])
   @@index([active, currentStockQty])
@@ -1071,9 +1083,10 @@ model InventoryLot {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
-  product        Product?        @relation(fields: [productId], references: [id], onDelete: Cascade)
-  consumable     ConsumableItem? @relation(fields: [consumableId], references: [id], onDelete: Cascade)
-  stockMovements StockMovement[]
+  product              Product?              @relation(fields: [productId], references: [id], onDelete: Cascade)
+  consumable           ConsumableItem?       @relation(fields: [consumableId], references: [id], onDelete: Cascade)
+  stockMovements       StockMovement[]
+  customOrderMaterials CustomOrderMaterial[]
 
   @@index([itemScope, expiresAt])
   @@index([productId, active])
@@ -1632,6 +1645,7 @@ model Contract {
   quote        RentalQuote?       @relation(fields: [quoteId], references: [id], onDelete: SetNull)
   rentalOrder  RentalOrder?       @relation(fields: [rentalOrderId], references: [id], onDelete: SetNull)
   financeEntry FinanceEntry?      @relation(fields: [financeEntryId], references: [id], onDelete: SetNull)
+  customOrder  CustomOrder?       @relation(fields: [customOrderId], references: [id], onDelete: SetNull)
   versions     ContractVersion[]
   addenda      ContractAddendum[]
   posSales     PosSale[]
@@ -1640,6 +1654,7 @@ model Contract {
   @@index([customerId, createdAt])
   @@index([quoteId])
   @@index([rentalOrderId])
+  @@index([customOrderId])
   @@index([returnDate, status])
 }
 
@@ -1757,6 +1772,7 @@ model PosSale {
   sellerName         String?
   quoteId            String?
   rentalOrderId      String?
+  customOrderId      String?
   contractId         String?
   financeEntryId     String?
   subtotalCents      Int       @default(0)
@@ -1782,15 +1798,20 @@ model PosSale {
   seller        Employee?         @relation(fields: [sellerEmployeeId], references: [id], onDelete: SetNull)
   quote         RentalQuote?      @relation(fields: [quoteId], references: [id], onDelete: SetNull)
   rentalOrder   RentalOrder?      @relation(fields: [rentalOrderId], references: [id], onDelete: SetNull)
+  customOrder   CustomOrder?      @relation(fields: [customOrderId], references: [id], onDelete: SetNull)
   contract      Contract?         @relation(fields: [contractId], references: [id], onDelete: SetNull)
   financeEntry  FinanceEntry?     @relation(fields: [financeEntryId], references: [id], onDelete: SetNull)
-  items         PosSaleItem[]
-  payments      PosSalePayment[]
-  returns       PosSaleReturn[]
-  cashMovements PosCashMovement[]
+  items           PosSaleItem[]
+  payments        PosSalePayment[]
+  returns         PosSaleReturn[]
+  cashMovements   PosCashMovement[]
+  pixCharges      PixCharge[]
+  cardFeeLogs     CardTransactionFeeLog[]
+  fiscalDocuments FiscalDocument[]
 
   @@index([sessionId, createdAt])
   @@index([customerId, createdAt])
+  @@index([customOrderId])
   @@index([status, createdAt])
 }
 
@@ -1823,23 +1844,31 @@ model PosSaleItem {
 }
 
 model PosSalePayment {
-  id            String   @id @default(uuid())
-  saleId        String
-  paymentMethod String
-  providerCode  String   @default("MANUAL")
-  amountCents   Int      @default(0)
-  netAmountCents Int     @default(0)
-  feeCents      Int      @default(0)
-  installments  Int      @default(1)
-  changeCents   Int      @default(0)
-  externalRef   String?
-  status        String   @default("APPROVED")
-  createdAt     DateTime @default(now())
+  id                String   @id @default(uuid())
+  saleId            String
+  paymentMethod     String
+  providerCode      String   @default("MANUAL")
+  terminalId        String?
+  terminalName      String?
+  cardBrand         String?
+  authorizationCode String?
+  pixChargeId       String?
+  amountCents       Int      @default(0)
+  netAmountCents    Int      @default(0)
+  feeCents          Int      @default(0)
+  installments      Int      @default(1)
+  changeCents       Int      @default(0)
+  externalRef       String?
+  status            String   @default("APPROVED")
+  createdAt         DateTime @default(now())
 
-  sale PosSale @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  sale        PosSale                 @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  terminal    PaymentTerminal?        @relation(fields: [terminalId], references: [id], onDelete: SetNull)
+  cardFeeLogs CardTransactionFeeLog[]
 
   @@index([saleId])
   @@index([paymentMethod])
+  @@index([terminalId])
 }
 
 model PosSuspendedCart {
@@ -1886,6 +1915,295 @@ model PosSaleReturn {
   @@index([originalSaleId, createdAt])
   @@index([customerId, createdAt])
 }
+
+model CustomOrder {
+  id                 String    @id @default(uuid())
+  code               String    @unique
+  orderType          String    @default("BALLOON_ARCH")
+  stage              String    @default("RECEIVED")
+  customerId         String
+  customerName       String
+  customerPhone      String?
+  assignedEmployeeId String?
+  assignedName       String?
+  sellerEmployeeId   String?
+  sellerName         String?
+  title              String
+  description        String
+  colorsPalette      String?
+  theme              String?
+  dimensionsText     String?
+  deliveryMode       String    @default("PICKUP_STORE")
+  deliveryAddress    String?
+  dueDate            String
+  dueTime            String    @default("14:00")
+  startedAt          DateTime?
+  readyAt            DateTime?
+  deliveredAt        DateTime?
+  closedAt           DateTime?
+  cancelledAt        DateTime?
+  cancellationReason String?
+  deliveredToName    String?
+  deliveryNotes      String?
+  subtotalCents      Int       @default(0)
+  discountCents      Int       @default(0)
+  extraFeeCents      Int       @default(0)
+  totalCents         Int       @default(0)
+  signalPaidCents    Int       @default(0)
+  remainingCents     Int       @default(0)
+  paymentMethod      String    @default("PIX")
+  accountId          String?
+  installmentCount   Int       @default(1)
+  materialCostCents  Int       @default(0)
+  extraCostCents     Int       @default(0)
+  totalCostCents     Int       @default(0)
+  profitCents        Int       @default(0)
+  marginBps          Int       @default(0)
+  financeEntryId     String?
+  contractId         String?
+  posSaleId          String?
+  notes              String?
+  createdByUserId    String?
+  createdByName      String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  customer         Customer              @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  assignedEmployee Employee?             @relation("CustomOrderAssigned", fields: [assignedEmployeeId], references: [id], onDelete: SetNull)
+  sellerEmployee   Employee?             @relation("CustomOrderSeller", fields: [sellerEmployeeId], references: [id], onDelete: SetNull)
+  financeEntry     FinanceEntry?         @relation(fields: [financeEntryId], references: [id], onDelete: SetNull)
+  materials        CustomOrderMaterial[]
+  events           CustomOrderEvent[]
+  contracts        Contract[]
+  posSales         PosSale[]
+
+  @@index([stage, dueDate])
+  @@index([customerId, createdAt])
+  @@index([orderType, stage])
+  @@index([dueDate])
+}
+
+model CustomOrderMaterial {
+  id             String    @id @default(uuid())
+  customOrderId  String
+  consumableId   String
+  lotId          String?
+  sku            String
+  name           String
+  usageUnit      String
+  quantityUsed   Int
+  unitCostCents  Int       @default(0)
+  totalCostCents Int       @default(0)
+  notes          String?
+  reversedAt     DateTime?
+  reversedByName String?
+  actorUserId    String?
+  actorName      String?
+  createdAt      DateTime  @default(now())
+
+  customOrder CustomOrder    @relation(fields: [customOrderId], references: [id], onDelete: Cascade)
+  consumable  ConsumableItem @relation(fields: [consumableId], references: [id], onDelete: Restrict)
+  lot         InventoryLot?  @relation(fields: [lotId], references: [id], onDelete: SetNull)
+
+  @@index([customOrderId, createdAt])
+  @@index([consumableId])
+}
+
+model CustomOrderEvent {
+  id            String   @id @default(uuid())
+  customOrderId String
+  fromStage     String?
+  toStage       String
+  actionLabel   String
+  notes         String?
+  actorUserId   String?
+  actorName     String?
+  createdAt     DateTime @default(now())
+
+  customOrder CustomOrder @relation(fields: [customOrderId], references: [id], onDelete: Cascade)
+
+  @@index([customOrderId, createdAt])
+}
+
+model PaymentTerminal {
+  id                        String   @id @default(uuid())
+  name                      String
+  provider                  String   @default("MANUAL")
+  serialNumber              String?
+  identifierCode            String?
+  destinationAccountId      String?
+  debitFeeBps               Int      @default(190)
+  credit1xFeeBps            Int      @default(460)
+  creditInstallmentFeesJson String   @default("{}")
+  anticipationFeeBps        Int      @default(0)
+  settlementDaysDebit       Int      @default(1)
+  settlementDaysCredit      Int      @default(1)
+  passFeeToCustomer         Boolean  @default(false)
+  apiKeyEncrypted           String?
+  apiKeyLast4               String?
+  notes                     String?
+  isDefault                 Boolean  @default(false)
+  active                    Boolean  @default(true)
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
+
+  destinationAccount FinanceAccount?         @relation(fields: [destinationAccountId], references: [id], onDelete: SetNull)
+  pixCharges         PixCharge[]
+  cardFeeLogs        CardTransactionFeeLog[]
+  posSalePayments    PosSalePayment[]
+
+  @@index([active, isDefault])
+  @@index([provider])
+}
+
+model PixCharge {
+  id                 String    @id @default(uuid())
+  code               String    @unique
+  txId               String    @unique
+  status             String    @default("PENDING")
+  amountCents        Int       @default(0)
+  description        String
+  pixKeyType         String
+  pixKey             String
+  merchantName       String
+  merchantCity       String
+  brCodePayload      String
+  terminalId         String?
+  accountId          String?
+  customerId         String?
+  customerName       String?
+  customerDocument   String?
+  posSaleId          String?
+  financeEntryId     String?
+  expiresAt          DateTime?
+  paidAt             DateTime?
+  cancelledAt        DateTime?
+  cancellationReason String?
+  confirmedByUserId  String?
+  confirmedByName    String?
+  createdByUserId    String?
+  createdByName      String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  terminal     PaymentTerminal? @relation(fields: [terminalId], references: [id], onDelete: SetNull)
+  account      FinanceAccount?  @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  customer     Customer?        @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  posSale      PosSale?         @relation(fields: [posSaleId], references: [id], onDelete: SetNull)
+  financeEntry FinanceEntry?    @relation(fields: [financeEntryId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([customerId])
+  @@index([posSaleId])
+}
+
+model CardTransactionFeeLog {
+  id                     String    @id @default(uuid())
+  terminalId             String?
+  terminalName           String
+  provider               String    @default("MANUAL")
+  posSaleId              String?
+  posSalePaymentId       String?
+  financeEntryId         String?
+  cardKind               String
+  cardBrand              String?
+  installments           Int       @default(1)
+  authorizationCode      String?
+  grossAmountCents       Int       @default(0)
+  appliedFeeBps          Int       @default(0)
+  feeCents               Int       @default(0)
+  netAmountCents         Int       @default(0)
+  transactionDate        String
+  expectedSettlementDate String
+  reconciliationStatus   String    @default("PENDING")
+  reconciledAt           DateTime?
+  reconciledByName       String?
+  expenseFinanceEntryId  String?
+  createdAt              DateTime  @default(now())
+
+  terminal            PaymentTerminal? @relation(fields: [terminalId], references: [id], onDelete: SetNull)
+  posSale             PosSale?         @relation(fields: [posSaleId], references: [id], onDelete: SetNull)
+  posSalePayment      PosSalePayment?  @relation(fields: [posSalePaymentId], references: [id], onDelete: SetNull)
+  financeEntry        FinanceEntry?    @relation("CardFeeSourceEntry", fields: [financeEntryId], references: [id], onDelete: SetNull)
+  expenseFinanceEntry FinanceEntry?    @relation("CardFeeExpenseEntry", fields: [expenseFinanceEntryId], references: [id], onDelete: SetNull)
+
+  @@index([reconciliationStatus, expectedSettlementDate])
+  @@index([terminalId, transactionDate])
+  @@index([posSaleId])
+}
+
+model FiscalConfig {
+  id                   String   @id @default("zinc-fiscal-unica")
+  environment          String   @default("HOMOLOGATION")
+  defaultModel         String   @default("NFCE")
+  nfceSeries           Int      @default(1)
+  nfceNextNumber       Int      @default(1)
+  nfeSeries            Int      @default(1)
+  nfeNextNumber        Int      @default(1)
+  nfseSeries           Int      @default(1)
+  nfseNextNumber       Int      @default(1)
+  cscId                String?
+  cscTokenEncrypted    String?
+  cscTokenLast4        String?
+  certificateSubject   String?
+  certificateExpiresAt String?
+  certificateStatus    String   @default("NOT_CONFIGURED")
+  defaultCfopSale      String   @default("5102")
+  defaultNcm           String   @default("95059000")
+  defaultCsosn         String   @default("102")
+  defaultServiceCode   String   @default("1401")
+  natureOfOperation    String   @default("VENDA DE MERCADORIA")
+  autoOfferOnPos       Boolean  @default(true)
+  updatedByUserId      String?
+  updatedByName        String?
+  updatedAt            DateTime @updatedAt
+}
+
+model FiscalDocument {
+  id                       String    @id @default(uuid())
+  code                     String    @unique
+  model                    String    @default("NFCE")
+  environment              String    @default("HOMOLOGATION")
+  status                   String    @default("ISSUED_OFFLINE")
+  series                   Int       @default(1)
+  documentNumber           Int       @default(1)
+  accessKey                String    @unique
+  protocolNumber           String?
+  natureOfOperation        String    @default("VENDA DE MERCADORIA")
+  posSaleId                String?
+  customerId               String?
+  customerName             String?
+  customerDocument         String?
+  itemsJson                String    @default("[]")
+  subtotalCents            Int       @default(0)
+  discountCents            Int       @default(0)
+  totalCents               Int       @default(0)
+  estimatedFederalTaxCents Int       @default(0)
+  estimatedStateTaxCents   Int       @default(0)
+  estimatedMunicipalTaxCents Int     @default(0)
+  estimatedTotalTaxCents   Int       @default(0)
+  paymentSummaryLabel      String    @default("DINHEIRO")
+  xmlContent               String
+  qrConsultUrl             String
+  issuedAt                 DateTime  @default(now())
+  cancelledAt              DateTime?
+  cancellationReason       String?
+  cancelledByUserId        String?
+  cancelledByName          String?
+  createdByUserId          String?
+  createdByName            String?
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
+
+  posSale  PosSale?  @relation(fields: [posSaleId], references: [id], onDelete: SetNull)
+  customer Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  @@index([model, status, issuedAt])
+  @@index([posSaleId])
+  @@index([customerId])
+}
+
+
 
 
 

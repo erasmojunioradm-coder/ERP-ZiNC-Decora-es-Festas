@@ -109,7 +109,7 @@ export function QuoteFormModal({open, editingQuote, onClose, onSaved}: QuoteForm
       setPaymentTerms(editingQuote.paymentTerms ?? '');
       setNotes(editingQuote.notes ?? '');
       setLines(
-        editingQuote.items.map((it, idx) => ({
+        (editingQuote.items ?? []).map((it, idx) => ({
           key: `${it.id}-${idx}`,
           itemType: it.itemType,
           rentalModelId: it.rentalModelId,
@@ -119,13 +119,13 @@ export function QuoteFormModal({open, editingQuote, onClose, onSaved}: QuoteForm
           code: it.code,
           name: it.name,
           photoDataUrl: it.photoDataUrl,
-          quantity: it.quantity,
-          dailyPriceCents: Math.round(it.unitPriceCents / Math.max(1, it.days)),
+          quantity: Math.max(1, it.quantity || 1),
+          dailyPriceCents: Math.round((it.unitPriceCents || 0) / Math.max(1, it.days || 1)),
           weekendPriceCents: null,
           weekPriceCents: null,
-          unitPriceCents: it.unitPriceCents,
-          discountCents: it.discountCents,
-          depositPerUnitCents: Math.round(it.depositCents / Math.max(1, it.quantity)),
+          unitPriceCents: it.unitPriceCents || 0,
+          discountCents: it.discountCents || 0,
+          depositPerUnitCents: Math.round((it.depositCents || 0) / Math.max(1, it.quantity || 1)),
         })),
       );
     } else {
@@ -241,9 +241,12 @@ export function QuoteFormModal({open, editingQuote, onClose, onSaved}: QuoteForm
   }, [lines, serviceFeeText, discountText, canDiscount]);
 
   const handleSelectCustomer = (c: CustomerQuickRef) => {
-    const primaryPhone = c.phones.find((p) => p.isPrimary) ?? c.phones[0];
-    const primaryEmail = c.emails.find((e) => e.isPrimary) ?? c.emails[0];
-    const primaryAddr = c.addresses.find((a) => a.isPrimary) ?? c.addresses[0];
+    const phones = c.phones ?? [];
+    const emails = c.emails ?? [];
+    const addresses = c.addresses ?? [];
+    const primaryPhone = phones.find((p) => p.isPrimary) ?? phones[0];
+    const primaryEmail = emails.find((e) => e.isPrimary) ?? emails[0];
+    const primaryAddr = addresses.find((a) => a.isPrimary) ?? addresses[0];
     setCustomerId(c.id);
     setCustomerName(c.name);
     setCustomerPhone(primaryPhone?.phone ?? '');
@@ -394,7 +397,7 @@ export function QuoteFormModal({open, editingQuote, onClose, onSaved}: QuoteForm
       aria-labelledby="quote-form-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
     >
-      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+      <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
           <div>
             <h2 id="quote-form-title" className="text-lg font-bold text-slate-900 dark:text-white">
@@ -431,9 +434,9 @@ export function QuoteFormModal({open, editingQuote, onClose, onSaved}: QuoteForm
                   className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-white pl-9 pr-3 text-sm dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
-              {customerSearch.trim().length >= 2 && (customersQuery.data?.customers.length ?? 0) > 0 && (
+              {customerSearch.trim().length >= 2 && (customersQuery.data?.customers?.length ?? 0) > 0 && (
                 <div className="rounded-xl border border-slate-200 bg-slate-50 divide-y divide-slate-200 dark:border-slate-700 dark:bg-slate-950 dark:divide-slate-800">
-                  {customersQuery.data!.customers.map((c) => (
+                  {(customersQuery.data?.customers ?? []).map((c) => (
                     <button
                       key={c.id}
                       type="button"
@@ -441,7 +444,7 @@ export function QuoteFormModal({open, editingQuote, onClose, onSaved}: QuoteForm
                       className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-violet-50 dark:hover:bg-violet-950/40 cursor-pointer"
                     >
                       <span className="font-semibold text-slate-900 dark:text-white">{c.name}</span>
-                      <span className="text-slate-500">{c.phones[0]?.phone ?? c.document ?? 'Selecionar'}</span>
+                      <span className="text-slate-500">{c.phones?.[0]?.phone ?? c.document ?? 'Selecionar'}</span>
                     </button>
                   ))}
                 </div>
@@ -672,7 +675,8 @@ export function QuoteFormModal({open, editingQuote, onClose, onSaved}: QuoteForm
             ) : (
               <div className="divide-y divide-slate-200 rounded-2xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
                 {lines.map((line, idx) => {
-                  const availRow = availabilityQuery.data?.items[idx];
+                  const availRow = availabilityQuery.data?.items?.[idx];
+                  const firstConflict = availRow?.conflicts?.[0];
                   const lineTotal = Math.max(0, line.unitPriceCents * line.quantity - line.discountCents);
                   return (
                     <div key={line.key} className="flex flex-wrap items-center justify-between gap-3 p-3 text-xs">
@@ -699,10 +703,10 @@ export function QuoteFormModal({open, editingQuote, onClose, onSaved}: QuoteForm
                               </span>
                             )}
                           </p>
-                          {availRow && !availRow.isAvailable && availRow.conflicts[0] && (
+                          {availRow && !availRow.isAvailable && firstConflict && (
                             <p className="mt-0.5 flex items-center gap-1 text-[11px] text-rose-600">
                               <AlertTriangle className="h-3 w-3 shrink-0" />
-                              {availRow.conflicts[0].description}
+                              {firstConflict.description}
                             </p>
                           )}
                         </div>

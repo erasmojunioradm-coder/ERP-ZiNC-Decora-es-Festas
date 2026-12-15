@@ -4,6 +4,8 @@ import {createHash} from 'node:crypto';
 import {
   AppError,
   buildEscPosReceiptCommands,
+  buildPixBrCodePayload,
+  calculateCardTerminalFee,
   calculateCashClosingDiffs,
   calculateLateReturnFeeCents,
   calculatePosCartTotals,
@@ -19,6 +21,8 @@ import {
   generatePosReportPdfBytes,
   interpolateContractTemplate,
   ManualPaymentProvider,
+  normalizeCreditInstallmentFeesBps,
+  normalizePixKey,
   normalizePosMethodMap,
   parseIsoDateParts,
   parsePosScanInput,
@@ -27,6 +31,7 @@ import {
   RENTAL_DELIVERY_MODE_LABELS,
   shiftIsoDateDays,
   todayIsoDateSP,
+  type PaymentTerminalProvider,
   type PosCartItemType,
   type PosPaymentMethodCode,
   type PosReceiptInput,
@@ -134,6 +139,9 @@ const createPosSaleSchema = z.object({
         paymentMethod: posPaymentMethodSchema,
         amountCents: z.number().int().min(0).max(100_000_000),
         installments: z.number().int().min(1).max(12).default(1),
+        terminalId: z.string().trim().optional().nullable(),
+        cardBrand: z.string().trim().max(30).optional().nullable(),
+        authorizationCode: z.string().trim().max(40).optional().nullable(),
       }),
     )
     .default([]),
@@ -183,6 +191,28 @@ const qrReturnSchema = z.object({
   deductFromDeposit: z.boolean().default(true),
   settleDifferenceMethod: posPaymentMethodSchema.optional().nullable(),
   notes: z.string().trim().max(500).optional().nullable(),
+});
+
+const settleCustomOrderPosSchema = z.object({
+  customOrderId: z.string().trim().min(1, 'Selecione a encomenda para recebimento.'),
+  sessionId: z.string().trim().optional().nullable(),
+  notes: z.string().trim().max(400).optional().nullable(),
+  tenders: z
+    .array(
+      z.object({
+        paymentMethod: z.enum([
+          'DINHEIRO',
+          'PIX',
+          'CARTAO_DEBITO',
+          'CARTAO_CREDITO',
+          'TRANSFERENCIA',
+          'VALE_TROCA',
+        ]),
+        amountCents: z.number().int().min(1).max(500_000_000),
+        installments: z.number().int().min(1).max(12).default(1),
+      }),
+    )
+    .min(1, 'Informe ao menos uma forma de recebimento.'),
 });
 
 async function verifySupervisorCredential(
@@ -422,10 +452,13 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
       kits,
       services,
       pendingQuotes,
+      pendingCustomOrders,
       activeRentals,
       sellers,
       company,
       suspendedCount,
+      terminals,
+      fiscalConfig,
     ] = await Promise.all([
       prisma.posCashSession.findFirst({
         where: {status: 'OPEN'},
@@ -485,6 +518,29 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         orderBy: {updatedAt: 'desc'},
         take: 25,
       }),
+      prisma.customOrder.findMany({
+        where: {
+          stage: {not: 'CANCELLED'},
+          remainingCents: {gt: 0},
+        },
+        select: {
+          id: true,
+          code: true,
+          orderType: true,
+          stage: true,
+          customerId: true,
+          customerName: true,
+          customerPhone: true,
+          title: true,
+          dueDate: true,
+          dueTime: true,
+          totalCents: true,
+          signalPaidCents: true,
+          remainingCents: true,
+        },
+        orderBy: [{dueDate: 'asc'}, {createdAt: 'desc'}],
+        take: 30,
+      }),
       prisma.rentalOrder.findMany({
         where: {status: {in: ['PICKED_UP', 'IN_RENTAL', 'RETURNED']}},
         include: {
@@ -505,10 +561,24 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
           legalName: true,
           cnpj: true,
           phone: true,
+          city: true,
+          pixKeyType: true,
+          pixKey: true,
+          pixReceiverName: true,
+          pixCity: true,
           receiptFooterText: true,
         },
       }),
       prisma.posSuspendedCart.count(),
+      prisma.paymentTerminal.findMany({
+        where: {active: true},
+        orderBy: [{isDefault: 'desc'}, {name: 'asc'}],
+      }),
+      prisma.fiscalConfig.upsert({
+        where: {id: 'zinc-fiscal-unica'},
+        update: {},
+        create: {id: 'zinc-fiscal-unica'},
+      }),
     ]);
 
     let openSession: Record<string, unknown> | null = null;
@@ -536,7 +606,29 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
       categories,
       sellers,
       company,
+      terminals: terminals.map((t) => ({
+        id: t.id,
+        name: t.name,
+        provider: t.provider,
+        debitFeeBps: t.debitFeeBps,
+        credit1xFeeBps: t.credit1xFeeBps,
+        creditInstallmentFeesBps: normalizeCreditInstallmentFeesBps(
+          t.creditInstallmentFeesJson,
+          t.credit1xFeeBps,
+        ),
+        anticipationFeeBps: t.anticipationFeeBps,
+        settlementDaysDebit: t.settlementDaysDebit,
+        settlementDaysCredit: t.settlementDaysCredit,
+        passFeeToCustomer: t.passFeeToCustomer,
+        isDefault: t.isDefault,
+      })),
+      fiscalConfig: {
+        environment: fiscalConfig.environment,
+        defaultModel: fiscalConfig.defaultModel,
+        autoOfferOnPos: fiscalConfig.autoOfferOnPos,
+      },
       pendingQuotes,
+      pendingCustomOrders,
       activeRentals,
       catalog: {
         products: products.map((p) => {
@@ -1815,13 +1907,34 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
 
       const saleCode = await allocateNextSequenceCode(tx, 'VENDA_PDV', 'PDV-', 6);
 
-      // 4. Processar provedor de pagamento (Pix/Cartao desacoplados para Etapa 13)
+      // 4. Processar provedor / maquininha / taxa MDR (nunca trafega nem armazena PAN/CVV)
       const remainingToSettleCashNeed = paySummary.totalCents - paySummary.nonCashImmediateCents - paySummary.crediarioCents - paySummary.creditUsedCents;
       let cashChangeLeft = paySummary.changeCents;
+
+      const [activeTerminals, company] = await Promise.all([
+        tx.paymentTerminal.findMany({where: {active: true}}),
+        tx.company.findUnique({
+          where: {id: 'zinc-loja-unica'},
+          select: {
+            tradeName: true,
+            city: true,
+            pixKeyType: true,
+            pixKey: true,
+            pixReceiverName: true,
+            pixCity: true,
+          },
+        }),
+      ]);
+      const terminalMap = new Map(activeTerminals.map((tm) => [tm.id, tm]));
+      const defaultTerminal = activeTerminals.find((tm) => tm.isDefault) ?? activeTerminals[0] ?? null;
 
       const paymentRows: Array<{
         paymentMethod: PosPaymentMethodCode;
         providerCode: string;
+        terminalId: string | null;
+        terminalName: string | null;
+        cardBrand: string | null;
+        authorizationCode: string | null;
         amountCents: number;
         netAmountCents: number;
         feeCents: number;
@@ -1831,9 +1944,34 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         status: string;
       }> = [];
 
+      const cardFeeMetaByIndex = new Map<
+        number,
+        {
+          terminalId: string | null;
+          terminalName: string;
+          provider: PaymentTerminalProvider;
+          cardKind: 'DEBIT' | 'CREDIT';
+          cardBrand: string | null;
+          installments: number;
+          authorizationCode: string | null;
+          grossAmountCents: number;
+          appliedFeeBps: number;
+          feeCents: number;
+          netAmountCents: number;
+          expectedSettlementDate: string;
+        }
+      >();
+
       for (const t of data.tenders) {
         if (t.amountCents <= 0) continue;
         let externalRef: string | null = null;
+        let providerCode: string = paymentProvider.providerCode;
+        let terminalId: string | null = null;
+        let terminalName: string | null = null;
+        let feeCents = 0;
+        let thisChange = 0;
+        let netAmt = t.amountCents;
+
         if (t.paymentMethod === 'PIX') {
           const res = await paymentProvider.createPixCharge({
             amountCents: t.amountCents,
@@ -1842,19 +1980,68 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
           });
           externalRef = res.chargeId;
         } else if (t.paymentMethod === 'CARTAO_CREDITO' || t.paymentMethod === 'CARTAO_DEBITO') {
+          const term = t.terminalId ? (terminalMap.get(t.terminalId) ?? defaultTerminal) : defaultTerminal;
+          const cardKind = t.paymentMethod === 'CARTAO_DEBITO' ? 'DEBIT' : 'CREDIT';
+          const installments = cardKind === 'DEBIT' ? 1 : (t.installments ?? 1);
           const res = await paymentProvider.createCardPayment({
             amountCents: t.amountCents,
-            cardKind: t.paymentMethod === 'CARTAO_DEBITO' ? 'DEBIT' : 'CREDIT',
-            installments: t.installments ?? 1,
+            cardKind,
+            installments,
             description: `PDV ${saleCode}`,
             externalRef: saleCode,
           });
           externalRef = res.paymentId;
-        }
 
-        let thisChange = 0;
-        let netAmt = t.amountCents;
-        if (t.paymentMethod === 'DINHEIRO' && cashChangeLeft > 0) {
+          if (term) {
+            providerCode = term.provider;
+            terminalId = term.id;
+            terminalName = term.name;
+            const feeRes = calculateCardTerminalFee({
+              grossAmountCents: t.amountCents,
+              cardKind,
+              installments,
+              debitFeeBps: term.debitFeeBps,
+              credit1xFeeBps: term.credit1xFeeBps,
+              creditInstallmentFeesBps: term.creditInstallmentFeesJson,
+              anticipationFeeBps: term.anticipationFeeBps,
+              passFeeToCustomer: false,
+              settlementDaysDebit: term.settlementDaysDebit,
+              settlementDaysCredit: term.settlementDaysCredit,
+              transactionDateIso: todayIso,
+            });
+            feeCents = feeRes.totalFeeCents;
+            netAmt = feeRes.netAmountCents;
+            cardFeeMetaByIndex.set(paymentRows.length, {
+              terminalId: term.id,
+              terminalName: term.name,
+              provider: term.provider as PaymentTerminalProvider,
+              cardKind,
+              cardBrand: t.cardBrand?.trim() || null,
+              installments,
+              authorizationCode: t.authorizationCode?.trim() || null,
+              grossAmountCents: t.amountCents,
+              appliedFeeBps: feeRes.totalFeeBps,
+              feeCents: feeRes.totalFeeCents,
+              netAmountCents: feeRes.netAmountCents,
+              expectedSettlementDate: feeRes.expectedSettlementDate,
+            });
+          } else {
+            cardFeeMetaByIndex.set(paymentRows.length, {
+              terminalId: null,
+              terminalName: 'Maquininha Avulsa',
+              provider: 'MANUAL',
+              cardKind,
+              cardBrand: t.cardBrand?.trim() || null,
+              installments,
+              authorizationCode: t.authorizationCode?.trim() || null,
+              grossAmountCents: t.amountCents,
+              appliedFeeBps: 0,
+              feeCents: 0,
+              netAmountCents: t.amountCents,
+              expectedSettlementDate: shiftIsoDateDays(todayIso, 1),
+            });
+          }
+        } else if (t.paymentMethod === 'DINHEIRO' && cashChangeLeft > 0) {
           thisChange = Math.min(cashChangeLeft, t.amountCents);
           netAmt = Math.max(0, t.amountCents - thisChange);
           cashChangeLeft -= thisChange;
@@ -1862,10 +2049,14 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
 
         paymentRows.push({
           paymentMethod: t.paymentMethod,
-          providerCode: paymentProvider.providerCode,
+          providerCode,
+          terminalId,
+          terminalName,
+          cardBrand: t.cardBrand?.trim() || null,
+          authorizationCode: t.authorizationCode?.trim() || null,
           amountCents: t.amountCents,
           netAmountCents: netAmt,
-          feeCents: 0,
+          feeCents,
           installments: t.installments ?? 1,
           changeCents: thisChange,
           externalRef,
@@ -2279,7 +2470,7 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         const finCode = await allocateNextSequenceCode(tx, 'FINANCEIRO', 'FIN-', 6);
 
         const immediatePayments = paymentRows.filter(
-          (p) => p.paymentMethod !== 'CREDIARIO' && p.netAmountCents > 0,
+          (p) => p.paymentMethod !== 'CREDIARIO' && Math.max(0, p.amountCents - p.changeCents) > 0,
         );
         const crediarioSchedule =
           paySummary.crediarioCents > 0
@@ -2319,14 +2510,15 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         let accountDelta = 0;
         for (const p of immediatePayments) {
           const isValeTroca = p.paymentMethod === 'VALE_TROCA';
+          const settledAmt = Math.max(0, p.amountCents - p.changeCents);
           const inst = await tx.financeInstallment.create({
             data: {
               entryId: finEntry.id,
               installmentNumber: instNum++,
               totalInstallments: Math.max(1, totalInstallmentsCount),
               dueDate: todayIso,
-              amountCents: p.netAmountCents,
-              paidCents: p.netAmountCents,
+              amountCents: settledAmt,
+              paidCents: settledAmt,
               status: 'PAID',
               settledAt: new Date(),
               notes: isValeTroca ? 'Quitado com Vale-Troca da loja' : `Recebido no PDV (${p.paymentMethod})`,
@@ -2339,8 +2531,8 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
               accountId: session.accountId,
               paymentMethod: p.paymentMethod,
               settledDate: todayIso,
-              principalCents: p.netAmountCents,
-              totalCents: p.netAmountCents,
+              principalCents: settledAmt,
+              totalCents: settledAmt,
               notes: `Liquidação imediata no Caixa PDV ${saleCode}`,
               actorUserId: actor.userId,
               actorName: actor.name,
@@ -2348,13 +2540,13 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
           });
 
           if (!isValeTroca) {
-            accountDelta += p.netAmountCents;
+            accountDelta += settledAmt;
             await tx.financeCashMovement.create({
               data: {
                 accountId: session.accountId,
                 movementType: 'INFLOW',
                 direction: 'IN',
-                amountCents: p.netAmountCents,
+                amountCents: settledAmt,
                 movementDate: todayIso,
                 description: `${saleCode} · ${sale.customerName}`,
                 paymentMethod: p.paymentMethod,
@@ -2367,13 +2559,13 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
             });
           }
 
-          if (p.paymentMethod === 'DINHEIRO' && p.netAmountCents > 0) {
+          if (p.paymentMethod === 'DINHEIRO' && settledAmt > 0) {
             await tx.posCashMovement.create({
               data: {
                 sessionId: session.id,
                 movementType: 'SALE_IN',
                 paymentMethod: 'DINHEIRO',
-                amountCents: p.netAmountCents,
+                amountCents: settledAmt,
                 description: `Venda ${saleCode}${p.changeCents > 0 ? ` (Troco ${formatBRL(p.changeCents)})` : ''}`,
                 financeAccountId: session.accountId,
                 saleId: sale.id,
@@ -2409,6 +2601,77 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         await tx.posSale.update({where: {id: sale.id}, data: {financeEntryId: finEntry.id}});
         if (rentalOrderId) {
           await tx.rentalOrder.update({where: {id: rentalOrderId}, data: {financeEntryId: finEntry.id}});
+        }
+      }
+
+      // 9.b Registrar logs de taxa MDR para pagamentos em cartão e cobranças Pix quitadas
+      for (let idx = 0; idx < sale.payments.length; idx++) {
+        const payRow = sale.payments[idx]!;
+        const cardMeta = cardFeeMetaByIndex.get(idx);
+        if (cardMeta) {
+          await tx.cardTransactionFeeLog.create({
+            data: {
+              terminalId: cardMeta.terminalId,
+              terminalName: cardMeta.terminalName,
+              provider: cardMeta.provider,
+              posSaleId: sale.id,
+              posSalePaymentId: payRow.id,
+              financeEntryId,
+              cardKind: cardMeta.cardKind,
+              cardBrand: cardMeta.cardBrand,
+              installments: cardMeta.installments,
+              authorizationCode: cardMeta.authorizationCode,
+              grossAmountCents: cardMeta.grossAmountCents,
+              appliedFeeBps: cardMeta.appliedFeeBps,
+              feeCents: cardMeta.feeCents,
+              netAmountCents: cardMeta.netAmountCents,
+              transactionDate: todayIso,
+              expectedSettlementDate: cardMeta.expectedSettlementDate,
+              reconciliationStatus: 'PENDING',
+            },
+          });
+        } else if (payRow.paymentMethod === 'PIX' && company?.pixKey?.trim()) {
+          const pixCode = await allocateNextSequenceCode(tx, 'PIX_COBRANCA', 'PIX-', 6);
+          const txId = `ZINC${pixCode.replace(/[^A-Z0-9]/gi, '').toUpperCase()}`.slice(0, 25);
+          const normalizedKey = normalizePixKey(company.pixKey, company.pixKeyType);
+          const brCodePayload = buildPixBrCodePayload({
+            pixKey: normalizedKey,
+            pixKeyType: company.pixKeyType,
+            merchantName: company.pixReceiverName?.trim() || company.tradeName || 'ZINC DECORACOES',
+            merchantCity: company.pixCity?.trim() || company.city?.trim() || 'SAO PAULO',
+            amountCents: payRow.amountCents,
+            txId,
+            description: `Venda ${saleCode}`,
+          });
+          const createdPix = await tx.pixCharge.create({
+            data: {
+              code: pixCode,
+              txId,
+              status: 'PAID',
+              amountCents: payRow.amountCents,
+              description: `Recebimento Caixa PDV ${saleCode}`,
+              pixKeyType: company.pixKeyType || 'CNPJ',
+              pixKey: normalizedKey,
+              merchantName: company.pixReceiverName?.trim() || company.tradeName || 'ZINC DECORACOES',
+              merchantCity: company.pixCity?.trim() || company.city?.trim() || 'SAO PAULO',
+              brCodePayload,
+              accountId: session.accountId,
+              customerId: customer?.id ?? null,
+              customerName: sale.customerName,
+              customerDocument: sale.customerDocument,
+              posSaleId: sale.id,
+              financeEntryId,
+              paidAt: new Date(),
+              confirmedByUserId: actor.userId,
+              confirmedByName: actor.name,
+              createdByUserId: actor.userId,
+              createdByName: actor.name,
+            },
+          });
+          await tx.posSalePayment.update({
+            where: {id: payRow.id},
+            data: {pixChargeId: createdPix.id},
+          });
         }
       }
 
@@ -2459,6 +2722,20 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         payments: true,
         rentalOrder: true,
         contract: true,
+        fiscalDocuments: {
+          select: {
+            id: true,
+            code: true,
+            model: true,
+            environment: true,
+            status: true,
+            series: true,
+            documentNumber: true,
+            accessKey: true,
+            issuedAt: true,
+          },
+          orderBy: {issuedAt: 'desc'},
+        },
       },
     });
 
@@ -2497,6 +2774,20 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         rentalOrder: {select: {id: true, code: true, status: true, pickupDate: true, returnDate: true}},
         contract: {select: {id: true, code: true, status: true}},
         returns: {orderBy: {createdAt: 'desc'}},
+        fiscalDocuments: {
+          select: {
+            id: true,
+            code: true,
+            model: true,
+            environment: true,
+            status: true,
+            series: true,
+            documentNumber: true,
+            accessKey: true,
+            issuedAt: true,
+          },
+          orderBy: {issuedAt: 'desc'},
+        },
       },
       orderBy: {createdAt: 'desc'},
       take: 80,
@@ -2516,6 +2807,20 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         returns: {orderBy: {createdAt: 'desc'}},
         rentalOrder: true,
         contract: true,
+        fiscalDocuments: {
+          select: {
+            id: true,
+            code: true,
+            model: true,
+            environment: true,
+            status: true,
+            series: true,
+            documentNumber: true,
+            accessKey: true,
+            issuedAt: true,
+          },
+          orderBy: {issuedAt: 'desc'},
+        },
       },
     });
     if (!sale) {
@@ -3389,5 +3694,368 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
     });
 
     return reply.status(200).send({returnResult: result});
+  });
+
+  // Receber pagamento (sinal ou saldo restante) de Encomenda Sob Medida diretamente no Caixa PDV
+  app.post('/api/v1/pos/settle-custom-order', {preHandler: canOperatePos}, async (request, reply) => {
+    const parsed = settleCustomOrderPosSchema.safeParse(request.body);
+    if (!parsed.success) {
+      throw new AppError({
+        code: ErrorCode.VALIDATION_ERROR,
+        message: parsed.error.issues[0]?.message ?? 'Dados inválidos para recebimento da encomenda no PDV.',
+      });
+    }
+
+    const data = parsed.data;
+    const actor = request.authUser!;
+    const todayIso = todayIsoDateSP();
+
+    const settled = await prisma.$transaction(async (tx) => {
+      const session = data.sessionId
+        ? await tx.posCashSession.findUnique({where: {id: data.sessionId}, include: {account: true}})
+        : await tx.posCashSession.findFirst({
+            where: {status: 'OPEN'},
+            include: {account: true},
+            orderBy: {openedAt: 'desc'},
+          });
+
+      if (!session || session.status !== 'OPEN') {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'Abra uma sessão do Caixa PDV antes de receber uma encomenda.',
+        });
+      }
+
+      const order = await tx.customOrder.findUnique({
+        where: {id: data.customOrderId},
+        include: {customer: {include: {phones: true}}},
+      });
+      if (!order) {
+        throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Encomenda não encontrada.'});
+      }
+      if (order.stage === 'CANCELLED') {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'Encomenda cancelada não aceita recebimento no caixa.',
+        });
+      }
+      if (order.remainingCents <= 0) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'Esta encomenda já está quitada.',
+        });
+      }
+
+      const tenderedTotal = data.tenders.reduce((acc, t) => acc + t.amountCents, 0);
+      if (tenderedTotal <= 0) {
+        throw new AppError({
+          code: ErrorCode.VALIDATION_ERROR,
+          message: 'Informe um valor positivo para recebimento no PDV.',
+        });
+      }
+
+      const amountToApply = Math.min(order.remainingCents, tenderedTotal);
+      const paySummary = calculatePosPaymentSummary({
+        totalCents: amountToApply,
+        tenders: data.tenders,
+      });
+      if (!paySummary.isFullyCovered) {
+        throw new AppError({
+          code: ErrorCode.VALIDATION_ERROR,
+          message:
+            paySummary.remainingCents > 0
+              ? `Faltam ${formatBRL(paySummary.remainingCents)} para cobrir o valor aplicado (${formatBRL(amountToApply)}).`
+              : 'Os pagamentos sem ser em dinheiro excedem o saldo restante da encomenda.',
+        });
+      }
+
+      const valeTrocaUsed = paySummary.creditUsedCents;
+      if (valeTrocaUsed > 0 && order.customer.creditBalanceCents < valeTrocaUsed) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: `Saldo de Vale-Troca do cliente insuficiente (${formatBRL(order.customer.creditBalanceCents)} disponível).`,
+        });
+      }
+      if (valeTrocaUsed > 0) {
+        await tx.customer.update({
+          where: {id: order.customerId},
+          data: {creditBalanceCents: order.customer.creditBalanceCents - valeTrocaUsed},
+        });
+      }
+
+      const saleCode = await allocateNextSequenceCode(tx, 'VENDA_PDV', 'PDV-', 6);
+      let cashChangeLeft = paySummary.changeCents;
+      const paymentRows = data.tenders.map((t) => {
+        let thisChange = 0;
+        let netAmt = t.amountCents;
+        if (t.paymentMethod === 'DINHEIRO' && cashChangeLeft > 0) {
+          thisChange = Math.min(cashChangeLeft, t.amountCents);
+          netAmt = Math.max(0, t.amountCents - thisChange);
+          cashChangeLeft -= thisChange;
+        }
+        return {
+          paymentMethod: t.paymentMethod,
+          providerCode: 'MANUAL',
+          amountCents: t.amountCents,
+          netAmountCents: netAmt,
+          feeCents: 0,
+          installments: t.installments ?? 1,
+          changeCents: thisChange,
+          status: 'APPROVED',
+        };
+      });
+
+      // Garantir FinanceEntry vinculado à encomenda (categoria 1.03 / centro ENCOMENDAS)
+      const [cat103, fallbackCat, ccEnc, fallbackCc] = await Promise.all([
+        tx.financeCategory.findFirst({where: {code: '1.03', active: true}}),
+        tx.financeCategory.findFirst({where: {type: 'REVENUE', active: true}, orderBy: {code: 'asc'}}),
+        tx.financeCostCenter.findFirst({where: {code: 'ENCOMENDAS', active: true}}),
+        tx.financeCostCenter.findFirst({where: {active: true}, orderBy: {code: 'asc'}}),
+      ]);
+      const categoryId = cat103?.id ?? fallbackCat?.id ?? null;
+      const costCenterId = ccEnc?.id ?? fallbackCc?.id ?? null;
+
+      let financeEntryId = order.financeEntryId;
+      if (!financeEntryId) {
+        const finCode = await allocateNextSequenceCode(tx, 'FINANCEIRO', 'FIN-', 6);
+        const createdEntry = await tx.financeEntry.create({
+          data: {
+            code: finCode,
+            kind: 'RECEIVABLE',
+            origin: 'ENCOMENDA',
+            originRefId: order.id,
+            description: `Encomenda ${order.code} · ${order.customerName} (${order.title})`,
+            categoryId,
+            costCenterId,
+            customerId: order.customerId,
+            paymentMethod: paymentRows[0]?.paymentMethod ?? 'PIX',
+            totalCents: order.totalCents,
+            installmentCount: 1,
+            recurrence: 'MONTHLY',
+            issueDate: todayIso,
+            firstDueDate: order.dueDate,
+            createdByUserId: actor.userId,
+            createdByName: actor.name,
+            installments: {
+              create: [
+                {
+                  installmentNumber: 1,
+                  totalInstallments: 1,
+                  dueDate: order.dueDate,
+                  amountCents: order.totalCents,
+                  paidCents: order.signalPaidCents,
+                  status: order.signalPaidCents >= order.totalCents ? 'PAID' : 'OPEN',
+                },
+              ],
+            },
+          },
+        });
+        financeEntryId = createdEntry.id;
+      }
+
+      const sale = await tx.posSale.create({
+        data: {
+          code: saleCode,
+          status: 'COMPLETED',
+          kind: 'SALE',
+          sessionId: session.id,
+          customerId: order.customerId,
+          customerName: order.customerName,
+          customerDocument: order.customer.document,
+          customerPhone: order.customerPhone,
+          sellerEmployeeId: order.sellerEmployeeId,
+          sellerName: order.sellerName ?? actor.name,
+          customOrderId: order.id,
+          contractId: order.contractId,
+          financeEntryId,
+          subtotalCents: amountToApply,
+          discountCents: 0,
+          totalCents: amountToApply,
+          paidCents: amountToApply,
+          changeCents: paySummary.changeCents,
+          creditUsedCents: valeTrocaUsed,
+          crediarioCents: 0,
+          depositCents: 0,
+          notes: `Recebimento de encomenda ${order.code}${data.notes ? ` · ${data.notes}` : ''}`,
+          operatorUserId: actor.userId,
+          operatorName: actor.name,
+          items: {
+            create: [
+              {
+                itemType: 'CUSTOM_VALUE',
+                code: order.code,
+                name: `Encomenda: ${order.title}`,
+                quantity: 1,
+                days: 1,
+                unitPriceCents: amountToApply,
+                discountCents: 0,
+                totalCents: amountToApply,
+                isRental: false,
+                sortOrder: 0,
+              },
+            ],
+          },
+          payments: {create: paymentRows},
+        },
+        include: {
+          items: {orderBy: {sortOrder: 'asc'}},
+          payments: true,
+        },
+      });
+
+      // Baixar parcelas abertas no Financeiro + Movimentar Caixa/Conta Financeira
+      const entry = await tx.financeEntry.findUniqueOrThrow({
+        where: {id: financeEntryId},
+        include: {installments: {orderBy: {installmentNumber: 'asc'}}},
+      });
+
+      let cashAccountDelta = 0;
+      for (const pay of paymentRows) {
+        if (pay.netAmountCents <= 0) continue;
+        const isValeTroca = pay.paymentMethod === 'VALE_TROCA';
+        let remainingPay = pay.netAmountCents;
+
+        for (const inst of entry.installments) {
+          if (remainingPay <= 0) break;
+          if (inst.status === 'PAID' || inst.status === 'CANCELLED') continue;
+          const openPart = Math.max(0, inst.amountCents - inst.paidCents);
+          if (openPart <= 0) continue;
+          const applyPart = Math.min(remainingPay, openPart);
+          const nextPaid = inst.paidCents + applyPart;
+          const full = nextPaid >= inst.amountCents;
+
+          const settlement = await tx.financeSettlement.create({
+            data: {
+              installmentId: inst.id,
+              accountId: session.accountId,
+              paymentMethod: pay.paymentMethod,
+              settledDate: todayIso,
+              principalCents: applyPart,
+              totalCents: applyPart,
+              notes: `Recebimento de encomenda ${order.code} via Caixa PDV ${saleCode}`,
+              actorUserId: actor.userId,
+              actorName: actor.name,
+            },
+          });
+
+          await tx.financeInstallment.update({
+            where: {id: inst.id},
+            data: {
+              paidCents: nextPaid,
+              status: full ? 'PAID' : 'PARTIAL',
+              settledAt: full ? new Date() : inst.settledAt,
+            },
+          });
+          inst.paidCents = nextPaid;
+          if (full) inst.status = 'PAID';
+
+          if (!isValeTroca) {
+            cashAccountDelta += applyPart;
+            await tx.financeCashMovement.create({
+              data: {
+                accountId: session.accountId,
+                movementType: 'INFLOW',
+                direction: 'IN',
+                amountCents: applyPart,
+                movementDate: todayIso,
+                description: `${saleCode} · Encomenda ${order.code} (${order.customerName})`,
+                paymentMethod: pay.paymentMethod,
+                categoryId: entry.categoryId ?? categoryId,
+                costCenterId: entry.costCenterId ?? costCenterId,
+                settlementId: settlement.id,
+                actorUserId: actor.userId,
+                actorName: actor.name,
+              },
+            });
+          }
+
+          remainingPay -= applyPart;
+        }
+
+        if (pay.paymentMethod === 'DINHEIRO' && pay.netAmountCents > 0) {
+          await tx.posCashMovement.create({
+            data: {
+              sessionId: session.id,
+              movementType: 'SALE_IN',
+              paymentMethod: 'DINHEIRO',
+              amountCents: pay.netAmountCents,
+              description: `Encomenda ${order.code} (${saleCode})${pay.changeCents > 0 ? ` · Troco ${formatBRL(pay.changeCents)}` : ''}`,
+              financeAccountId: session.accountId,
+              saleId: sale.id,
+              actorUserId: actor.userId,
+              actorName: actor.name,
+            },
+          });
+        }
+      }
+
+      if (cashAccountDelta !== 0) {
+        await tx.financeAccount.update({
+          where: {id: session.accountId},
+          data: {balanceCents: session.account.balanceCents + cashAccountDelta},
+        });
+      }
+
+      const nextPaidTotal = Math.min(order.totalCents, order.signalPaidCents + amountToApply);
+      const nextRemaining = Math.max(0, order.totalCents - nextPaidTotal);
+
+      await tx.customOrder.update({
+        where: {id: order.id},
+        data: {
+          financeEntryId,
+          posSaleId: sale.id,
+          signalPaidCents: nextPaidTotal,
+          remainingCents: nextRemaining,
+          paymentMethod: paymentRows[0]?.paymentMethod ?? order.paymentMethod,
+          accountId: session.accountId,
+        },
+      });
+
+      await tx.customOrderEvent.create({
+        data: {
+          customOrderId: order.id,
+          fromStage: order.stage,
+          toStage: order.stage,
+          actionLabel: `Recebimento no Caixa PDV ${saleCode}: ${formatBRL(amountToApply)}`,
+          notes: `Saldo restante: ${formatBRL(nextRemaining)}.`,
+          actorUserId: actor.userId,
+          actorName: actor.name,
+        },
+      });
+
+      const updatedMetrics = await computeSessionReportMetrics(tx, session.id);
+      await tx.posCashSession.update({
+        where: {id: session.id},
+        data: {expectedCashCents: updatedMetrics.closingDiff.expectedCashCents},
+      });
+
+      await writeAuditLog(tx, {
+        actorUserId: actor.userId,
+        actorName: actor.name,
+        actorRole: actor.roleName,
+        action: 'POS_CUSTOM_ORDER_SETTLED',
+        entityType: 'PosSale',
+        entityId: sale.id,
+        summary: `Recebimento de ${formatBRL(amountToApply)} da encomenda ${order.code} registrado no Caixa PDV (${saleCode}). Saldo restante: ${formatBRL(nextRemaining)}.`,
+        ipAddress: request.ip,
+        requestId: request.id,
+      });
+
+      return {
+        sale,
+        customOrder: {
+          id: order.id,
+          code: order.code,
+          signalPaidCents: nextPaidTotal,
+          remainingCents: nextRemaining,
+        },
+      };
+    });
+
+    return reply.status(201).send(settled);
   });
 }

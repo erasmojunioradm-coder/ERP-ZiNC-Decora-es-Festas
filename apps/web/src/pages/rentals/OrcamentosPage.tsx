@@ -55,14 +55,14 @@ export function OrcamentosPage() {
     return {
       total: quotes.length,
       openCount: open.length,
-      openValueCents: open.reduce((acc, q) => acc + q.totalCents, 0),
+      openValueCents: open.reduce((acc, q) => acc + (q.totalCents ?? 0), 0),
       convertedCount: converted.length,
       holdsCount: holds.length,
     };
   }, [quotes]);
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-4">
       <PageHeader
         kicker="Comercial & Atendimento"
         title="Orçamentos de Locação e Venda"
@@ -75,7 +75,7 @@ export function OrcamentosPage() {
                 setEditingQuote(null);
                 setFormOpen(true);
               }}
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-violet-600 px-4 text-sm font-semibold text-white hover:bg-violet-700 cursor-pointer"
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-violet-600 px-4 text-sm font-semibold text-white hover:bg-violet-700 cursor-pointer"
             >
               <Plus className="h-4 w-4" />
               Novo Orçamento
@@ -84,7 +84,7 @@ export function OrcamentosPage() {
         }
       />
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
           label="Em Aberto"
           value={String(stats.openCount)}
@@ -161,10 +161,10 @@ export function OrcamentosPage() {
             }
           />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800">
+          <div className="max-h-[60vh] overflow-auto">
+            <table className="w-full min-w-[760px] text-left text-xs">
+              <thead className="sticky top-0 z-10 bg-slate-50/95 backdrop-blur-xs dark:bg-slate-950/95">
+                <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
                   <th className="py-2.5 pr-3 font-semibold">Código</th>
                   <th className="py-2.5 px-3 font-semibold">Cliente / Tema</th>
                   <th className="py-2.5 px-3 font-semibold">Período</th>
@@ -190,13 +190,13 @@ export function OrcamentosPage() {
                           {q.code}
                         </button>
                         <div className="text-[10px] font-sans font-normal text-slate-400">
-                          {QUOTE_KIND_LABELS[q.kind]}
+                          {QUOTE_KIND_LABELS[q.kind] ?? q.kind}
                         </div>
                       </td>
                       <td className="py-3 px-3">
                         <p className="font-semibold text-slate-900 dark:text-white">{q.customerName}</p>
                         <p className="text-[11px] text-slate-500">
-                          {q.eventTheme || `${q.items.length} item(ns)`}
+                          {q.eventTheme || `${(q.items ?? []).length} item(ns)`}
                           {q.holdActive && ' · Hold provisório ativo'}
                         </p>
                       </td>
@@ -208,7 +208,7 @@ export function OrcamentosPage() {
                         <StatusBadge tone={stMeta.tone} label={stMeta.label} />
                       </td>
                       <td className="py-3 px-3 text-right font-mono font-bold tabular-nums text-slate-900 dark:text-white">
-                        {formatBRL(q.totalCents)}
+                        {formatBRL(q.totalCents ?? 0)}
                       </td>
                       <td className="py-3 pl-3">
                         <div className="flex items-center justify-end gap-1.5">

@@ -97,7 +97,7 @@ export function ContratosPage() {
 
   const activeTotalCents = contracts
     .filter((c) => c.status === 'ACTIVE')
-    .reduce((sum, c) => sum + c.totalCents, 0);
+    .reduce((sum, c) => sum + (c.totalCents ?? 0), 0);
 
   const handleCloseDetail = () => {
     setSelectedContractId(null);
@@ -121,7 +121,7 @@ export function ContratosPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-4">
       <PageHeader
         kicker="Comercial, Documentos e Garantias · ZiNC Decorações & Festas"
         title="Contratos & Assinaturas"
@@ -132,7 +132,7 @@ export function ContratosPage() {
               <button
                 type="button"
                 onClick={() => setFormOpen(true)}
-                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-700 cursor-pointer"
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-700 cursor-pointer"
               >
                 <Plus className="h-4 w-4" />
                 Novo Contrato
@@ -143,13 +143,13 @@ export function ContratosPage() {
       />
 
       {/* Aviso jurídico institucional obrigatório */}
-      <div className="flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50/90 p-3.5 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/35 dark:text-amber-200">
+      <div className="flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50/90 p-3 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/35 dark:text-amber-200">
         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
         <span>{CONTRACT_LEGAL_REVIEW_NOTICE}</span>
       </div>
 
       {/* KPIs */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="Contratos Ativos / Assinados"
           value={alerts.activeCount}
@@ -326,10 +326,10 @@ export function ContratosPage() {
               onAction={canEdit ? () => setFormOpen(true) : undefined}
             />
           ) : (
-            <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+            <div className="max-h-[60vh] overflow-auto rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
               <table className="w-full min-w-[820px] border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                <thead className="sticky top-0 z-10 bg-slate-50/95 backdrop-blur-xs dark:bg-slate-950/95">
+                  <tr className="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400">
                     <th className="px-4 py-3">Contrato</th>
                     <th className="px-4 py-3">Cliente</th>
                     <th className="px-4 py-3">Modalidade / Período</th>
@@ -381,10 +381,10 @@ export function ContratosPage() {
 
                         <td className="px-4 py-3.5 text-right align-top">
                           <p className="font-bold tabular-nums text-slate-900 dark:text-white">
-                            {formatBRL(c.totalCents)}
+                            {formatBRL(c.totalCents ?? 0)}
                           </p>
                           <p className="mt-0.5 text-[11px] tabular-nums text-slate-500">
-                            Caução: {formatBRL(c.depositCents)}
+                            Caução: {formatBRL(c.depositCents ?? 0)}
                           </p>
                         </td>
 
@@ -396,7 +396,7 @@ export function ContratosPage() {
                           {c.signedAt ? (
                             <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
                               {c.signatureMethod
-                                ? CONTRACT_SIGNATURE_METHOD_LABELS[c.signatureMethod]
+                                ? CONTRACT_SIGNATURE_METHOD_LABELS[c.signatureMethod] ?? c.signatureMethod
                                 : 'Assinado'}
                             </p>
                           ) : (

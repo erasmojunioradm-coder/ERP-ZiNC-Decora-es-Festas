@@ -99,7 +99,7 @@ export function MyProfilePage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeader
         kicker={`Conta pessoal · Perfil ${user.roleName}`}
         title="Meu Perfil"
@@ -112,7 +112,7 @@ export function MyProfilePage() {
         }
       />
 
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <SectionCard
           title="Dados Pessoais e PIN do PDV"
           description="Você pode editar apenas seus próprios dados. Alterações de perfil e permissões são exclusivas do Dono."

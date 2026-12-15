@@ -128,9 +128,9 @@ export function BulkPriceAdjustModal({
             </FormField>
           </div>
 
-          <div className="max-h-60 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-300">
+          <div className="max-h-60 overflow-auto rounded-xl border border-slate-200 dark:border-slate-800">
+            <table className="w-full min-w-[520px] text-left text-xs">
+              <thead className="sticky top-0 z-10 bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-300">
                 <tr>
                   <th className="px-3 py-2 font-semibold">Código</th>
                   <th className="px-3 py-2 font-semibold">Item</th>
@@ -139,7 +139,7 @@ export function BulkPriceAdjustModal({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {items.map((item) => {
+                {(items ?? []).map((item) => {
                   const nextPrice = applyPercentAdjustmentCents(
                     item.currentPriceCents,
                     percentDeltaBps,

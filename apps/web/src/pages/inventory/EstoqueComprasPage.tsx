@@ -214,7 +214,7 @@ export function EstoqueComprasPage() {
       key: 'minStockQty',
       header: 'Mín / Reposição',
       align: 'right',
-      accessor: (r) => r.reorder.triggerQty,
+      accessor: (r) => r.reorder?.triggerQty ?? r.minStockQty ?? 0,
       render: (r) => (
         <span className="font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300">
           Mín {r.minStockQty} · Rep {r.reorderPointQty}
@@ -235,10 +235,10 @@ export function EstoqueComprasPage() {
     {
       key: 'status',
       header: 'Status',
-      accessor: (r) => (r.reorder.needsReorder ? 'REPOR' : 'OK'),
+      accessor: (r) => (r.reorder?.needsReorder ? 'REPOR' : 'OK'),
       render: (r) =>
-        r.reorder.needsReorder ? (
-          <StatusBadge label={`Repor +${r.reorder.suggestedOrderQty}`} tone="warning" />
+        r.reorder?.needsReorder ? (
+          <StatusBadge label={`Repor +${r.reorder?.suggestedOrderQty ?? 0}`} tone="warning" />
         ) : (
           <StatusBadge label="Normal" tone="success" />
         ),
@@ -293,9 +293,9 @@ export function EstoqueComprasPage() {
     {
       key: 'status',
       header: 'Reposição',
-      accessor: (r) => (r.reorder.needsReorder ? 'REPOR' : 'OK'),
+      accessor: (r) => (r.reorder?.needsReorder ? 'REPOR' : 'OK'),
       render: (r) =>
-        r.reorder.needsReorder ? (
+        r.reorder?.needsReorder ? (
           <StatusBadge label="Abaixo do mínimo" tone="warning" />
         ) : (
           <StatusBadge label="Normal" tone="success" />
@@ -363,15 +363,15 @@ export function EstoqueComprasPage() {
     {
       key: 'status',
       header: 'Alerta',
-      accessor: (r) => r.expiryEval.status,
+      accessor: (r) => r.expiryEval?.status ?? 'VALID',
       render: (r) => {
-        if (r.expiryEval.status === 'EXPIRED') {
+        if (r.expiryEval?.status === 'EXPIRED') {
           return <StatusBadge label="Vencido" tone="danger" />;
         }
-        if (r.expiryEval.status === 'EXPIRING_SOON') {
+        if (r.expiryEval?.status === 'EXPIRING_SOON') {
           return (
             <StatusBadge
-              label={`Vence em ${r.expiryEval.daysRemaining ?? 0}d`}
+              label={`Vence em ${r.expiryEval?.daysRemaining ?? 0}d`}
               tone="warning"
             />
           );
@@ -600,7 +600,7 @@ export function EstoqueComprasPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-4">
       <PageHeader
         kicker="Separação rigorosa por classe · ZiNC Decorações & Festas"
         title="Estoque, Lotes, Contagem e Compras"
@@ -643,34 +643,34 @@ export function EstoqueComprasPage() {
       />
 
       {/* Cartões separados por classe */}
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <section className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="Mercadorias p/ Venda"
-          value={String(ov?.summary.productUnitsTotal ?? 0)}
-          hint={`${ov?.summary.productSkusCount ?? 0} SKU(s) · ${formatBRL(ov?.summary.productValueCents ?? 0)}`}
+          value={String(ov?.summary?.productUnitsTotal ?? 0)}
+          hint={`${ov?.summary?.productSkusCount ?? 0} SKU(s) · ${formatBRL(ov?.summary?.productValueCents ?? 0)}`}
           icon={Package}
           tone="violet"
         />
         <StatCard
           label="Acervo Físico Locação"
-          value={String(ov?.summary.rentalUnitsTotal ?? 0)}
-          hint={`${ov?.summary.rentalModelsCount ?? 0} modelo(s) rastreados por QR`}
+          value={String(ov?.summary?.rentalUnitsTotal ?? 0)}
+          hint={`${ov?.summary?.rentalModelsCount ?? 0} modelo(s) rastreados por QR`}
           icon={Sparkles}
           tone="neutral"
         />
         <StatCard
           label="Consumíveis (Unid. Uso)"
-          value={String(ov?.summary.consumableUnitsTotal ?? 0)}
-          hint={`${ov?.summary.consumableSkusCount ?? 0} insumo(s) de produção`}
+          value={String(ov?.summary?.consumableUnitsTotal ?? 0)}
+          hint={`${ov?.summary?.consumableSkusCount ?? 0} insumo(s) de produção`}
           icon={Boxes}
           tone="emerald"
         />
         <StatCard
           label="Alertas de Reposição/Validade"
-          value={String((alerts?.totals.lowStockCount ?? 0) + (alerts?.totals.lotAlertsCount ?? 0))}
-          hint={`${ov?.summary.fixedAssetsIsolatedCount ?? 0} bem(ns) de uso próprio isolados em Patrimônio`}
+          value={String((alerts?.totals?.lowStockCount ?? 0) + (alerts?.totals?.lotAlertsCount ?? 0))}
+          hint={`${ov?.summary?.fixedAssetsIsolatedCount ?? 0} bem(ns) de uso próprio isolados em Patrimônio`}
           icon={AlertTriangle}
-          tone={(alerts?.totals.totalAlerts ?? 0) > 0 ? 'amber' : 'emerald'}
+          tone={(alerts?.totals?.totalAlerts ?? 0) > 0 ? 'amber' : 'emerald'}
           onClick={() => navigate('/patrimonio')}
         />
       </section>
@@ -806,9 +806,9 @@ export function EstoqueComprasPage() {
                           )}
                         </div>
                       </div>
-                      {rm.units.length > 0 && (
+                      {(rm.units ?? []).length > 0 && (
                         <div className="flex flex-wrap gap-2 pt-1">
-                          {rm.units.map((u) => (
+                          {(rm.units ?? []).map((u) => (
                             <span
                               key={u.id}
                               className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300"
@@ -886,7 +886,7 @@ export function EstoqueComprasPage() {
 
       {/* 4. INVENTÁRIO E CONTAGEM */}
       {tab === 'inventory' && (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           <SectionCard
             title="Nova Contagem / Inventário"
             description="Suporta contagem cega, filtro por corredor, recontagem, importação CSV/XLSX e primeiro saldo inicial."
@@ -967,8 +967,8 @@ export function EstoqueComprasPage() {
                         {s.code} · {s.title}
                       </p>
                       <p className="text-slate-500">
-                        {STOCK_SCOPE_LABELS[s.scope]} · {s.summary.countedCount}/
-                        {s.summary.totalLines}
+                        {STOCK_SCOPE_LABELS[s.scope] ?? s.scope} · {s.summary?.countedCount ?? 0}/
+                        {s.summary?.totalLines ?? 0}
                       </p>
                     </div>
                     <StatusBadge
@@ -987,7 +987,7 @@ export function EstoqueComprasPage() {
             )}
           </SectionCard>
 
-          <div className="lg:col-span-2">
+          <div className="min-w-0 lg:col-span-2">
             <SectionCard
               title={
                 activeSession
@@ -1073,9 +1073,9 @@ export function EstoqueComprasPage() {
                     </form>
                   )}
 
-                  <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-50 text-slate-500 dark:bg-slate-950">
+                  <div className="max-h-[52vh] overflow-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                    <table className="w-full min-w-[680px] text-left text-xs">
+                      <thead className="sticky top-0 z-10 bg-slate-50 text-slate-500 dark:bg-slate-950">
                         <tr>
                           <th className="px-3 py-2.5">Código</th>
                           <th className="px-3 py-2.5">Item</th>
@@ -1085,7 +1085,7 @@ export function EstoqueComprasPage() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                        {activeSession.lines.map((line) => (
+                        {(activeSession.lines ?? []).map((line) => (
                           <tr key={line.id}>
                             <td className="px-3 py-2.5 font-mono font-bold text-slate-900 dark:text-white">
                               {line.itemCode}
@@ -1253,13 +1253,16 @@ export function EstoqueComprasPage() {
                           {order.supplierName}
                         </span>
                         <StatusBadge
-                          label={order.statusMeta.label}
-                          tone={order.statusMeta.tone}
+                          label={order.statusMeta?.label ?? order.status}
+                          tone={order.statusMeta?.tone ?? 'neutral'}
                         />
-                        <StatusBadge label={order.classificationMeta.shortLabel} tone="neutral" />
+                        <StatusBadge
+                          label={order.classificationMeta?.shortLabel ?? order.classification}
+                          tone="neutral"
+                        />
                       </div>
                       <p className="text-xs text-slate-500">
-                        Pedido em {formatIsoDateBR(order.orderDate)} · {order.items.length} item(ns) ·
+                        Pedido em {formatIsoDateBR(order.orderDate)} · {(order.items ?? []).length} item(ns) ·
                         Total <strong className="font-mono tabular-nums">{formatBRL(order.totalCents)}</strong>
                         {order.nfeNumber ? ` · NF ${order.nfeNumber}` : ''}
                       </p>
@@ -1378,7 +1381,7 @@ export function EstoqueComprasPage() {
               <div className="space-y-4">
                 <div>
                   <p className="mb-2 text-xs font-bold text-slate-500 uppercase">
-                    Perdas e Avarias ({reportsQuery.data?.lossAndDamageMovements.length ?? 0})
+                    Perdas e Avarias ({(reportsQuery.data?.lossAndDamageMovements ?? []).length})
                   </p>
                   {(reportsQuery.data?.lossAndDamageMovements ?? []).length === 0 ? (
                     <p className="text-xs text-slate-500">Nenhuma perda ou avaria registrada.</p>
@@ -1401,7 +1404,7 @@ export function EstoqueComprasPage() {
 
                 <div className="border-t border-slate-200 pt-3 dark:border-slate-800">
                   <p className="mb-2 text-xs font-bold text-slate-500 uppercase">
-                    Itens com Baixo Giro ({reportsQuery.data?.lowTurnoverProducts.length ?? 0})
+                    Itens com Baixo Giro ({(reportsQuery.data?.lowTurnoverProducts ?? []).length})
                   </p>
                   {(reportsQuery.data?.lowTurnoverProducts ?? []).length === 0 ? (
                     <p className="text-xs text-slate-500">Nenhum item parado acima de 30 dias.</p>

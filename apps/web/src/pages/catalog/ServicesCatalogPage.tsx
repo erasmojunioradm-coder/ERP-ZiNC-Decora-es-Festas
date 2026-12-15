@@ -335,7 +335,7 @@ export function ServicesCatalogPage() {
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-4">
       <PageHeader
         title="Serviços da Loja"
         subtitle="Montagem no local, desmontagem, frete por bairro/km e consultoria de decorador com duração e equipe."
@@ -366,7 +366,7 @@ export function ServicesCatalogPage() {
         }
       />
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
         <StatCard
           label="Serviços Ativos"
           value={String(services.length)}
@@ -388,7 +388,7 @@ export function ServicesCatalogPage() {
       </div>
 
       <SectionCard title="Tabela de Serviços">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-1 flex-wrap items-center gap-2.5">
             <div className="relative min-w-[240px] flex-1 max-w-md">
               <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -441,7 +441,7 @@ export function ServicesCatalogPage() {
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
         >
-          <div className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
               <div className="flex items-center gap-2.5">
                 <ClipboardList className="h-5 w-5 text-violet-600" />

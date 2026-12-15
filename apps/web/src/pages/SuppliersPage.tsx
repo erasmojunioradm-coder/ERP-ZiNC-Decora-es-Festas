@@ -132,9 +132,9 @@ export function SuppliersPage() {
 
   const stats = useMemo(() => {
     const active = suppliers.filter((s) => s.active).length;
-    const fiveStar = suppliers.filter((s) => s.active && s.rating >= 4).length;
+    const fiveStar = suppliers.filter((s) => s.active && (s.rating ?? 0) >= 4).length;
     const balloons = suppliers.filter((s) =>
-      s.categories.some((c) => c.toLowerCase().includes('bal')),
+      (s.categories ?? []).some((c) => c.toLowerCase().includes('bal')),
     ).length;
     return {active, fiveStar, balloons};
   }, [suppliers]);
@@ -298,11 +298,11 @@ export function SuppliersPage() {
     {
       key: 'categories',
       header: 'Categorias / Itens',
-      accessor: (row) => `${row.categories.join(', ')} ${row.suppliedItemsText ?? ''}`,
+      accessor: (row) => `${(row.categories ?? []).join(', ')} ${row.suppliedItemsText ?? ''}`,
       render: (row) => (
         <div className="space-y-1 text-xs">
           <div className="flex flex-wrap gap-1">
-            {row.categories.slice(0, 2).map((cat) => (
+            {(row.categories ?? []).slice(0, 2).map((cat) => (
               <span
                 key={cat}
                 className="rounded-md bg-violet-50 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700 dark:bg-violet-950/50 dark:text-violet-300"
@@ -387,8 +387,8 @@ export function SuppliersPage() {
                   city: row.city ?? '',
                   state: row.state ?? '',
                   paymentTerms: row.paymentTerms ?? '',
-                  categories: row.categories,
-                  rating: row.rating,
+                  categories: row.categories ?? [],
+                  rating: row.rating ?? 5,
                   leadTimeDays: row.leadTimeDays !== null ? String(row.leadTimeDays) : '',
                   suppliedItemsText: row.suppliedItemsText ?? '',
                   notes: row.notes ?? '',
@@ -437,7 +437,7 @@ export function SuppliersPage() {
   ];
 
   return (
-    <div className="w-full space-y-6">
+    <div className="w-full min-w-0 space-y-4">
       <PageHeader
         kicker="Clientes e Comercial"
         title="Fornecedores da Loja"
@@ -480,7 +480,7 @@ export function SuppliersPage() {
         }
       />
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
         <StatCard
           label="Fornecedores ativos"
           value={String(stats.active)}
@@ -505,7 +505,7 @@ export function SuppliersPage() {
         title="Lista de Fornecedores"
         description="Filtre por categoria ou pesquise pelo produto que o fornecedor entrega."
       >
-        <div className="mb-4 grid grid-cols-1 gap-3 md:grid-cols-[1.5fr_1fr_auto]">
+        <div className="mb-3 grid grid-cols-1 gap-3 md:grid-cols-[1.5fr_1fr_auto]">
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input

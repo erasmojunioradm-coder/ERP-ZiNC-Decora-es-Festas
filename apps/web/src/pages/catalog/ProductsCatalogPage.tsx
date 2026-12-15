@@ -128,15 +128,17 @@ function toProductForm(p: ProductItem): ProductFormState {
     subcategoryId: p.subcategoryId ?? '',
     brand: p.brand ?? '',
     unit: p.unit,
-    costCents: p.costCents,
-    marginPercentText: (p.marginBps / 100).toFixed(2).replace('.', ','),
-    salePriceCents: p.salePriceCents,
+    costCents: Number.isFinite(p.costCents) ? p.costCents : 0,
+    marginPercentText: ((Number.isFinite(p.marginBps) ? p.marginBps : 0) / 100)
+      .toFixed(2)
+      .replace('.', ','),
+    salePriceCents: Number.isFinite(p.salePriceCents) ? p.salePriceCents : 0,
     hasPromo: typeof p.promoPriceCents === 'number',
     promoPriceCents: p.promoPriceCents ?? 0,
     promoStartAt: p.promoStartAt ? p.promoStartAt.slice(0, 10) : '',
     promoEndAt: p.promoEndAt ? p.promoEndAt.slice(0, 10) : '',
-    minStockQty: p.minStockQty,
-    currentStockQty: p.currentStockQty,
+    minStockQty: Number.isFinite(p.minStockQty) ? p.minStockQty : 0,
+    currentStockQty: Number.isFinite(p.currentStockQty) ? p.currentStockQty : 0,
     storeLocation: p.storeLocation ?? '',
     ncm: p.ncm ?? '',
     cest: p.cest ?? '',
@@ -145,9 +147,9 @@ function toProductForm(p: ProductItem): ProductFormState {
     theme: p.theme ?? '',
     color: p.color ?? '',
     notes: p.notes ?? '',
-    barcodes: p.barcodes.length > 0 ? p.barcodes.map((b) => b.barcode) : [''],
-    variants: p.variants.map((v) => ({...v})),
-    photos: p.photos.map((ph) => ({...ph})),
+    barcodes: (p.barcodes ?? []).length > 0 ? (p.barcodes ?? []).map((b) => b.barcode) : [''],
+    variants: (p.variants ?? []).map((v) => ({...v})),
+    photos: (p.photos ?? []).map((ph) => ({...ph})),
   };
 }
 
@@ -413,9 +415,12 @@ export function ProductsCatalogPage() {
       key: 'product',
       header: 'Produto / SKU',
       render: (row) => {
-        const cover = row.photos[0]?.dataUrl;
+        const photos = row.photos ?? [];
+        const barcodes = row.barcodes ?? [];
+        const variants = row.variants ?? [];
+        const cover = photos[0]?.dataUrl;
         return (
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             {cover ? (
               <img
                 src={cover}
@@ -431,8 +436,8 @@ export function ProductsCatalogPage() {
               <p className="truncate font-semibold text-slate-900 dark:text-white">{row.name}</p>
               <p className="font-mono text-[11px] text-slate-500">
                 {row.sku}
-                {row.barcodes[0] ? ` · EAN ${row.barcodes[0].barcode}` : ''}
-                {row.variants.length > 0 ? ` · ${row.variants.length} variação(ões)` : ''}
+                {barcodes[0] ? ` · EAN ${barcodes[0].barcode}` : ''}
+                {variants.length > 0 ? ` · ${variants.length} variação(ões)` : ''}
               </p>
             </div>
           </div>
@@ -529,7 +534,7 @@ export function ProductsCatalogPage() {
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-4">
       <PageHeader
         title="Produtos de Venda"
         subtitle="Balões, descartáveis, velas, lembrancinhas e artigos de festa com múltiplos códigos de barras, variações e etiquetas de prateleira."
@@ -583,7 +588,7 @@ export function ProductsCatalogPage() {
         }
       />
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
         <StatCard
           label="Produtos Ativos"
           value={String(products.length)}
@@ -602,7 +607,7 @@ export function ProductsCatalogPage() {
       </div>
 
       <SectionCard title="Lista de Produtos" description="Filtre por nome, SKU, código de barras ou categoria.">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-1 flex-wrap items-center gap-2.5">
             <div className="relative min-w-[240px] flex-1 max-w-md">
               <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -682,7 +687,7 @@ export function ProductsCatalogPage() {
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
         >
-          <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
               <div>
                 <h2 className="text-lg font-bold text-slate-900 dark:text-white">

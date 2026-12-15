@@ -10,7 +10,7 @@ import {
 } from '@zinc/shared';
 import {ensureDataPaths, type DataPaths} from './paths.js';
 
-export const CURRENT_SCHEMA_VERSION = '0010_etapa11_pos';
+export const CURRENT_SCHEMA_VERSION = '0012_etapa13_payments_fiscal';
 
 export interface DatabaseContext {
   prisma: PrismaClient;
@@ -26,6 +26,8 @@ const INITIAL_SEQUENCES = [
   {id: 'VENDA_PDV', prefix: 'PDV-', nextNumber: 1, padding: 6},
   {id: 'CAIXA_SESSAO', prefix: 'CX-', nextNumber: 1, padding: 6},
   {id: 'DEVOLUCAO_PDV', prefix: 'DEV-', nextNumber: 1, padding: 6},
+  {id: 'PIX_COBRANCA', prefix: 'PIX-', nextNumber: 1, padding: 6},
+  {id: 'DOC_FISCAL', prefix: 'NFD-', nextNumber: 1, padding: 6},
   {id: 'PRODUTO', prefix: 'PRD-', nextNumber: 1, padding: 5},
   {id: 'MODELO_LOCACAO', prefix: 'MOD-', nextNumber: 1, padding: 4},
   {id: 'SERVICO', prefix: 'SRV-', nextNumber: 1, padding: 4},
@@ -2135,6 +2137,370 @@ export async function initializeDatabase(customDataDir?: string): Promise<Databa
     `CREATE INDEX IF NOT EXISTS "PosSaleReturn_customerId_createdAt_idx" ON "PosSaleReturn"("customerId", "createdAt");`,
   );
 
+  // Migração idempotente ETAPA 12: Encomendas e produção sob medida
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "CustomOrder" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "code" TEXT NOT NULL UNIQUE,
+      "orderType" TEXT NOT NULL DEFAULT 'BALLOON_ARCH',
+      "stage" TEXT NOT NULL DEFAULT 'RECEIVED',
+      "customerId" TEXT NOT NULL,
+      "customerName" TEXT NOT NULL,
+      "customerPhone" TEXT,
+      "assignedEmployeeId" TEXT,
+      "assignedName" TEXT,
+      "sellerEmployeeId" TEXT,
+      "sellerName" TEXT,
+      "title" TEXT NOT NULL,
+      "description" TEXT NOT NULL,
+      "colorsPalette" TEXT,
+      "theme" TEXT,
+      "dimensionsText" TEXT,
+      "deliveryMode" TEXT NOT NULL DEFAULT 'PICKUP_STORE',
+      "deliveryAddress" TEXT,
+      "dueDate" TEXT NOT NULL,
+      "dueTime" TEXT NOT NULL DEFAULT '14:00',
+      "startedAt" DATETIME,
+      "readyAt" DATETIME,
+      "deliveredAt" DATETIME,
+      "closedAt" DATETIME,
+      "cancelledAt" DATETIME,
+      "cancellationReason" TEXT,
+      "deliveredToName" TEXT,
+      "deliveryNotes" TEXT,
+      "subtotalCents" INTEGER NOT NULL DEFAULT 0,
+      "discountCents" INTEGER NOT NULL DEFAULT 0,
+      "extraFeeCents" INTEGER NOT NULL DEFAULT 0,
+      "totalCents" INTEGER NOT NULL DEFAULT 0,
+      "signalPaidCents" INTEGER NOT NULL DEFAULT 0,
+      "remainingCents" INTEGER NOT NULL DEFAULT 0,
+      "paymentMethod" TEXT NOT NULL DEFAULT 'PIX',
+      "accountId" TEXT,
+      "installmentCount" INTEGER NOT NULL DEFAULT 1,
+      "materialCostCents" INTEGER NOT NULL DEFAULT 0,
+      "extraCostCents" INTEGER NOT NULL DEFAULT 0,
+      "totalCostCents" INTEGER NOT NULL DEFAULT 0,
+      "profitCents" INTEGER NOT NULL DEFAULT 0,
+      "marginBps" INTEGER NOT NULL DEFAULT 0,
+      "financeEntryId" TEXT,
+      "contractId" TEXT,
+      "posSaleId" TEXT,
+      "notes" TEXT,
+      "createdByUserId" TEXT,
+      "createdByName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "CustomOrder_customerId_fkey" FOREIGN KEY ("customerId") REFERENCES "Customer" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+      CONSTRAINT "CustomOrder_assignedEmployeeId_fkey" FOREIGN KEY ("assignedEmployeeId") REFERENCES "Employee" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "CustomOrder_sellerEmployeeId_fkey" FOREIGN KEY ("sellerEmployeeId") REFERENCES "Employee" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "CustomOrder_financeEntryId_fkey" FOREIGN KEY ("financeEntryId") REFERENCES "FinanceEntry" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "CustomOrder_stage_dueDate_idx" ON "CustomOrder"("stage", "dueDate");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "CustomOrder_customerId_createdAt_idx" ON "CustomOrder"("customerId", "createdAt");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "CustomOrder_orderType_stage_idx" ON "CustomOrder"("orderType", "stage");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "CustomOrder_dueDate_idx" ON "CustomOrder"("dueDate");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "CustomOrderMaterial" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "customOrderId" TEXT NOT NULL,
+      "consumableId" TEXT NOT NULL,
+      "lotId" TEXT,
+      "sku" TEXT NOT NULL,
+      "name" TEXT NOT NULL,
+      "usageUnit" TEXT NOT NULL,
+      "quantityUsed" INTEGER NOT NULL,
+      "unitCostCents" INTEGER NOT NULL DEFAULT 0,
+      "totalCostCents" INTEGER NOT NULL DEFAULT 0,
+      "notes" TEXT,
+      "reversedAt" DATETIME,
+      "reversedByName" TEXT,
+      "actorUserId" TEXT,
+      "actorName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "CustomOrderMaterial_customOrderId_fkey" FOREIGN KEY ("customOrderId") REFERENCES "CustomOrder" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+      CONSTRAINT "CustomOrderMaterial_consumableId_fkey" FOREIGN KEY ("consumableId") REFERENCES "ConsumableItem" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+      CONSTRAINT "CustomOrderMaterial_lotId_fkey" FOREIGN KEY ("lotId") REFERENCES "InventoryLot" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "CustomOrderMaterial_customOrderId_createdAt_idx" ON "CustomOrderMaterial"("customOrderId", "createdAt");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "CustomOrderMaterial_consumableId_idx" ON "CustomOrderMaterial"("consumableId");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "CustomOrderEvent" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "customOrderId" TEXT NOT NULL,
+      "fromStage" TEXT,
+      "toStage" TEXT NOT NULL,
+      "actionLabel" TEXT NOT NULL,
+      "notes" TEXT,
+      "actorUserId" TEXT,
+      "actorName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "CustomOrderEvent_customOrderId_fkey" FOREIGN KEY ("customOrderId") REFERENCES "CustomOrder" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "CustomOrderEvent_customOrderId_createdAt_idx" ON "CustomOrderEvent"("customOrderId", "createdAt");`,
+  );
+
+  const posSaleCols = (await prisma.$queryRawUnsafe(`PRAGMA table_info("PosSale");`)) as Array<{
+    name?: string;
+  }>;
+  const posSaleColSet = new Set(posSaleCols.map((c) => c.name));
+  if (!posSaleColSet.has('customOrderId')) {
+    await prisma.$executeRawUnsafe(`ALTER TABLE "PosSale" ADD COLUMN "customOrderId" TEXT;`);
+  }
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "PosSale_customOrderId_idx" ON "PosSale"("customOrderId");`,
+  );
+  const contractCols = (await prisma.$queryRawUnsafe(`PRAGMA table_info("Contract");`)) as Array<{
+    name?: string;
+  }>;
+  const contractColSet = new Set(contractCols.map((c) => c.name));
+  if (!contractColSet.has('customOrderId')) {
+    await prisma.$executeRawUnsafe(`ALTER TABLE "Contract" ADD COLUMN "customOrderId" TEXT;`);
+  }
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "Contract_customOrderId_idx" ON "Contract"("customOrderId");`,
+  );
+
+  // Migração idempotente ETAPA 13: Pix, Maquininhas (SumUp e outras) e Documentos Fiscais
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "PaymentTerminal" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "name" TEXT NOT NULL,
+      "provider" TEXT NOT NULL DEFAULT 'MANUAL',
+      "serialNumber" TEXT,
+      "identifierCode" TEXT,
+      "destinationAccountId" TEXT,
+      "debitFeeBps" INTEGER NOT NULL DEFAULT 190,
+      "credit1xFeeBps" INTEGER NOT NULL DEFAULT 460,
+      "creditInstallmentFeesJson" TEXT NOT NULL DEFAULT '{}',
+      "anticipationFeeBps" INTEGER NOT NULL DEFAULT 0,
+      "settlementDaysDebit" INTEGER NOT NULL DEFAULT 1,
+      "settlementDaysCredit" INTEGER NOT NULL DEFAULT 1,
+      "passFeeToCustomer" BOOLEAN NOT NULL DEFAULT false,
+      "apiKeyEncrypted" TEXT,
+      "apiKeyLast4" TEXT,
+      "notes" TEXT,
+      "isDefault" BOOLEAN NOT NULL DEFAULT false,
+      "active" BOOLEAN NOT NULL DEFAULT true,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "PaymentTerminal_destinationAccountId_fkey" FOREIGN KEY ("destinationAccountId") REFERENCES "FinanceAccount" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "PaymentTerminal_active_isDefault_idx" ON "PaymentTerminal"("active", "isDefault");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "PaymentTerminal_provider_idx" ON "PaymentTerminal"("provider");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "PixCharge" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "code" TEXT NOT NULL UNIQUE,
+      "txId" TEXT NOT NULL UNIQUE,
+      "status" TEXT NOT NULL DEFAULT 'PENDING',
+      "amountCents" INTEGER NOT NULL DEFAULT 0,
+      "description" TEXT NOT NULL,
+      "pixKeyType" TEXT NOT NULL,
+      "pixKey" TEXT NOT NULL,
+      "merchantName" TEXT NOT NULL,
+      "merchantCity" TEXT NOT NULL,
+      "brCodePayload" TEXT NOT NULL,
+      "terminalId" TEXT,
+      "accountId" TEXT,
+      "customerId" TEXT,
+      "customerName" TEXT,
+      "customerDocument" TEXT,
+      "posSaleId" TEXT,
+      "financeEntryId" TEXT,
+      "expiresAt" DATETIME,
+      "paidAt" DATETIME,
+      "cancelledAt" DATETIME,
+      "cancellationReason" TEXT,
+      "confirmedByUserId" TEXT,
+      "confirmedByName" TEXT,
+      "createdByUserId" TEXT,
+      "createdByName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "PixCharge_terminalId_fkey" FOREIGN KEY ("terminalId") REFERENCES "PaymentTerminal" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "PixCharge_accountId_fkey" FOREIGN KEY ("accountId") REFERENCES "FinanceAccount" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "PixCharge_customerId_fkey" FOREIGN KEY ("customerId") REFERENCES "Customer" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "PixCharge_posSaleId_fkey" FOREIGN KEY ("posSaleId") REFERENCES "PosSale" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "PixCharge_financeEntryId_fkey" FOREIGN KEY ("financeEntryId") REFERENCES "FinanceEntry" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "PixCharge_status_createdAt_idx" ON "PixCharge"("status", "createdAt");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "PixCharge_customerId_idx" ON "PixCharge"("customerId");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "PixCharge_posSaleId_idx" ON "PixCharge"("posSaleId");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "CardTransactionFeeLog" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "terminalId" TEXT,
+      "terminalName" TEXT NOT NULL,
+      "provider" TEXT NOT NULL DEFAULT 'MANUAL',
+      "posSaleId" TEXT,
+      "posSalePaymentId" TEXT,
+      "financeEntryId" TEXT,
+      "cardKind" TEXT NOT NULL,
+      "cardBrand" TEXT,
+      "installments" INTEGER NOT NULL DEFAULT 1,
+      "authorizationCode" TEXT,
+      "grossAmountCents" INTEGER NOT NULL DEFAULT 0,
+      "appliedFeeBps" INTEGER NOT NULL DEFAULT 0,
+      "feeCents" INTEGER NOT NULL DEFAULT 0,
+      "netAmountCents" INTEGER NOT NULL DEFAULT 0,
+      "transactionDate" TEXT NOT NULL,
+      "expectedSettlementDate" TEXT NOT NULL,
+      "reconciliationStatus" TEXT NOT NULL DEFAULT 'PENDING',
+      "reconciledAt" DATETIME,
+      "reconciledByName" TEXT,
+      "expenseFinanceEntryId" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "CardTransactionFeeLog_terminalId_fkey" FOREIGN KEY ("terminalId") REFERENCES "PaymentTerminal" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "CardTransactionFeeLog_posSaleId_fkey" FOREIGN KEY ("posSaleId") REFERENCES "PosSale" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "CardTransactionFeeLog_posSalePaymentId_fkey" FOREIGN KEY ("posSalePaymentId") REFERENCES "PosSalePayment" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "CardTransactionFeeLog_financeEntryId_fkey" FOREIGN KEY ("financeEntryId") REFERENCES "FinanceEntry" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "CardTransactionFeeLog_expenseFinanceEntryId_fkey" FOREIGN KEY ("expenseFinanceEntryId") REFERENCES "FinanceEntry" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "CardTransactionFeeLog_reconciliationStatus_expectedSettlementDate_idx" ON "CardTransactionFeeLog"("reconciliationStatus", "expectedSettlementDate");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "CardTransactionFeeLog_terminalId_transactionDate_idx" ON "CardTransactionFeeLog"("terminalId", "transactionDate");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "CardTransactionFeeLog_posSaleId_idx" ON "CardTransactionFeeLog"("posSaleId");`,
+  );
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "FiscalConfig" (
+      "id" TEXT NOT NULL PRIMARY KEY DEFAULT 'zinc-fiscal-unica',
+      "environment" TEXT NOT NULL DEFAULT 'HOMOLOGATION',
+      "defaultModel" TEXT NOT NULL DEFAULT 'NFCE',
+      "nfceSeries" INTEGER NOT NULL DEFAULT 1,
+      "nfceNextNumber" INTEGER NOT NULL DEFAULT 1,
+      "nfeSeries" INTEGER NOT NULL DEFAULT 1,
+      "nfeNextNumber" INTEGER NOT NULL DEFAULT 1,
+      "nfseSeries" INTEGER NOT NULL DEFAULT 1,
+      "nfseNextNumber" INTEGER NOT NULL DEFAULT 1,
+      "cscId" TEXT,
+      "cscTokenEncrypted" TEXT,
+      "cscTokenLast4" TEXT,
+      "certificateSubject" TEXT,
+      "certificateExpiresAt" TEXT,
+      "certificateStatus" TEXT NOT NULL DEFAULT 'NOT_CONFIGURED',
+      "defaultCfopSale" TEXT NOT NULL DEFAULT '5102',
+      "defaultNcm" TEXT NOT NULL DEFAULT '95059000',
+      "defaultCsosn" TEXT NOT NULL DEFAULT '102',
+      "defaultServiceCode" TEXT NOT NULL DEFAULT '1401',
+      "natureOfOperation" TEXT NOT NULL DEFAULT 'VENDA DE MERCADORIA',
+      "autoOfferOnPos" BOOLEAN NOT NULL DEFAULT true,
+      "updatedByUserId" TEXT,
+      "updatedByName" TEXT,
+      "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "FiscalDocument" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "code" TEXT NOT NULL UNIQUE,
+      "model" TEXT NOT NULL DEFAULT 'NFCE',
+      "environment" TEXT NOT NULL DEFAULT 'HOMOLOGATION',
+      "status" TEXT NOT NULL DEFAULT 'ISSUED_OFFLINE',
+      "series" INTEGER NOT NULL DEFAULT 1,
+      "documentNumber" INTEGER NOT NULL DEFAULT 1,
+      "accessKey" TEXT NOT NULL UNIQUE,
+      "protocolNumber" TEXT,
+      "natureOfOperation" TEXT NOT NULL DEFAULT 'VENDA DE MERCADORIA',
+      "posSaleId" TEXT,
+      "customerId" TEXT,
+      "customerName" TEXT,
+      "customerDocument" TEXT,
+      "itemsJson" TEXT NOT NULL DEFAULT '[]',
+      "subtotalCents" INTEGER NOT NULL DEFAULT 0,
+      "discountCents" INTEGER NOT NULL DEFAULT 0,
+      "totalCents" INTEGER NOT NULL DEFAULT 0,
+      "estimatedFederalTaxCents" INTEGER NOT NULL DEFAULT 0,
+      "estimatedStateTaxCents" INTEGER NOT NULL DEFAULT 0,
+      "estimatedMunicipalTaxCents" INTEGER NOT NULL DEFAULT 0,
+      "estimatedTotalTaxCents" INTEGER NOT NULL DEFAULT 0,
+      "paymentSummaryLabel" TEXT NOT NULL DEFAULT 'DINHEIRO',
+      "xmlContent" TEXT NOT NULL,
+      "qrConsultUrl" TEXT NOT NULL,
+      "issuedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "cancelledAt" DATETIME,
+      "cancellationReason" TEXT,
+      "cancelledByUserId" TEXT,
+      "cancelledByName" TEXT,
+      "createdByUserId" TEXT,
+      "createdByName" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL,
+      CONSTRAINT "FiscalDocument_posSaleId_fkey" FOREIGN KEY ("posSaleId") REFERENCES "PosSale" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT "FiscalDocument_customerId_fkey" FOREIGN KEY ("customerId") REFERENCES "Customer" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    );
+  `);
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FiscalDocument_model_status_issuedAt_idx" ON "FiscalDocument"("model", "status", "issuedAt");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FiscalDocument_posSaleId_idx" ON "FiscalDocument"("posSaleId");`,
+  );
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "FiscalDocument_customerId_idx" ON "FiscalDocument"("customerId");`,
+  );
+
+  const posPayCols = (await prisma.$queryRawUnsafe(`PRAGMA table_info("PosSalePayment");`)) as Array<{
+    name?: string;
+  }>;
+  const posPayColSet = new Set(posPayCols.map((c) => c.name));
+  if (!posPayColSet.has('terminalId')) {
+    await prisma.$executeRawUnsafe(`ALTER TABLE "PosSalePayment" ADD COLUMN "terminalId" TEXT;`);
+  }
+  if (!posPayColSet.has('terminalName')) {
+    await prisma.$executeRawUnsafe(`ALTER TABLE "PosSalePayment" ADD COLUMN "terminalName" TEXT;`);
+  }
+  if (!posPayColSet.has('cardBrand')) {
+    await prisma.$executeRawUnsafe(`ALTER TABLE "PosSalePayment" ADD COLUMN "cardBrand" TEXT;`);
+  }
+  if (!posPayColSet.has('authorizationCode')) {
+    await prisma.$executeRawUnsafe(`ALTER TABLE "PosSalePayment" ADD COLUMN "authorizationCode" TEXT;`);
+  }
+  if (!posPayColSet.has('pixChargeId')) {
+    await prisma.$executeRawUnsafe(`ALTER TABLE "PosSalePayment" ADD COLUMN "pixChargeId" TEXT;`);
+  }
+  await prisma.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "PosSalePayment_terminalId_idx" ON "PosSalePayment"("terminalId");`,
+  );
+
   // Sincronizar catálogo de permissões
   for (const perm of PERMISSION_CATALOG) {
     await prisma.permission.upsert({
@@ -2200,6 +2566,15 @@ export async function initializeDatabase(customDataDir?: string): Promise<Databa
       id: 'zinc-loja-unica',
       tradeName: 'ZiNC Decorações & Festas',
       setupCompleted: false,
+    },
+  });
+
+  // Garantir registro único de parâmetros fiscais (homologação padrão)
+  await prisma.fiscalConfig.upsert({
+    where: {id: 'zinc-fiscal-unica'},
+    update: {},
+    create: {
+      id: 'zinc-fiscal-unica',
     },
   });
 

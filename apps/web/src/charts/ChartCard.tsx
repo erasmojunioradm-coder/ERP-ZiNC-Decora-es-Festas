@@ -35,8 +35,10 @@ export async function exportSvgElementToPng(
   title: string,
 ): Promise<void> {
   const clone = svgEl.cloneNode(true) as SVGSVGElement;
-  const width = Number(svgEl.getAttribute('viewBox')?.split(/\s+/)[2] || svgEl.clientWidth || 640);
-  const height = Number(svgEl.getAttribute('viewBox')?.split(/\s+/)[3] || svgEl.clientHeight || 320);
+  const rawWidth = Number(svgEl.getAttribute('viewBox')?.split(/\s+/)[2]);
+  const rawHeight = Number(svgEl.getAttribute('viewBox')?.split(/\s+/)[3]);
+  const width = Number.isFinite(rawWidth) && rawWidth > 0 ? rawWidth : svgEl.clientWidth || 640;
+  const height = Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : svgEl.clientHeight || 320;
 
   clone.setAttribute('width', String(width));
   clone.setAttribute('height', String(height));
@@ -97,8 +99,8 @@ export function ChartCard({
   };
 
   return (
-    <article className="rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
-      <header className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+    <article className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs sm:p-5 dark:border-slate-800 dark:bg-slate-900">
+      <header className="mb-3.5 flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <h3 className="text-base font-semibold text-slate-900 dark:text-white">{title}</h3>
           {subtitle && (
@@ -138,14 +140,14 @@ export function ChartCard({
       </header>
 
       {showTable ? (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+        <div className="max-h-72 overflow-auto rounded-xl border border-slate-200 dark:border-slate-800">
           <table className="w-full border-collapse text-left text-xs">
-            <thead className="bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-300">
+            <thead className="sticky top-0 z-10 bg-slate-50/95 text-slate-600 backdrop-blur dark:bg-slate-950/95 dark:text-slate-300">
               <tr>
                 {tableColumns.map((col) => (
                   <th
                     key={col.key}
-                    className={`border-b border-slate-200 px-3.5 py-2.5 font-semibold dark:border-slate-800 ${
+                    className={`border-b border-slate-200 px-3.5 py-2.5 font-semibold whitespace-nowrap dark:border-slate-800 ${
                       col.align === 'right' ? 'text-right' : 'text-left'
                     }`}
                   >
@@ -155,16 +157,16 @@ export function ChartCard({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {tableRows.map((row, idx) => (
+              {(tableRows ?? []).map((row, idx) => (
                 <tr key={idx}>
                   {tableColumns.map((col) => (
                     <td
                       key={col.key}
-                      className={`px-3.5 py-2.5 text-slate-700 dark:text-slate-200 ${
+                      className={`px-3.5 py-2 text-slate-700 dark:text-slate-200 ${
                         col.align === 'right' ? 'text-right font-mono tabular-nums' : 'text-left'
                       }`}
                     >
-                      {row[col.key]}
+                      {row?.[col.key] ?? ''}
                     </td>
                   ))}
                 </tr>

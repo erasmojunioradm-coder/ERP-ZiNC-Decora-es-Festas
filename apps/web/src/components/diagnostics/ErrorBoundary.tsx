@@ -93,7 +93,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       <div
         role="alert"
         className={`flex w-full items-center justify-center p-6 ${
-          isAppScope ? 'min-h-screen bg-[var(--zinc-canvas)] text-[var(--zinc-text)]' : 'py-12'
+          isAppScope
+            ? 'h-full overflow-y-auto overflow-x-hidden bg-[var(--zinc-canvas)] text-[var(--zinc-text)]'
+            : 'py-12'
         }`}
       >
         <div className="w-full max-w-xl rounded-2xl border border-rose-200 bg-white p-7 shadow-lg dark:border-rose-900/60 dark:bg-slate-900">

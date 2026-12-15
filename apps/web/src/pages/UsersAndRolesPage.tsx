@@ -92,6 +92,15 @@ interface AuditRow {
 const inputCls =
   'min-h-[40px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-violet-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white';
 
+function formatAuditJson(raw: string | null | undefined): string {
+  if (!raw) return '—';
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2);
+  } catch {
+    return raw;
+  }
+}
+
 export function UsersAndRolesPage() {
   const {hasPermission} = useAuth();
   const {showToast} = useToast();
@@ -728,7 +737,7 @@ export function UsersAndRolesPage() {
             id: 'roles',
             label: 'Perfis e Matriz de Permissões',
             content: (
-              <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+              <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
                 <SectionCard
                   title="Perfis da Loja"
                   description="8 perfis iniciais sugeridos, editáveis pelo Dono."
@@ -906,7 +915,7 @@ export function UsersAndRolesPage() {
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeader
         kicker="Administração · Controle de Acesso"
         title="Funcionários, Perfis e Auditoria"
@@ -933,7 +942,7 @@ export function UsersAndRolesPage() {
           onClick={() => setEmpModalOpen(false)}
         >
           <div
-            className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
@@ -1031,7 +1040,7 @@ export function UsersAndRolesPage() {
           onClick={() => setUserModalOpen(false)}
         >
           <div
-            className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
@@ -1404,7 +1413,7 @@ export function UsersAndRolesPage() {
           onClick={() => setSelectedAudit(null)}
         >
           <div
-            className="w-full max-w-2xl space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+            className="max-h-[90vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
@@ -1425,17 +1434,13 @@ export function UsersAndRolesPage() {
               <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
                 <p className="mb-1 text-xs font-bold text-slate-500">Antes</p>
                 <pre className="max-h-60 overflow-auto font-mono text-[11px] whitespace-pre-wrap">
-                  {selectedAudit.beforeJson
-                    ? JSON.stringify(JSON.parse(selectedAudit.beforeJson), null, 2)
-                    : '—'}
+                  {formatAuditJson(selectedAudit.beforeJson)}
                 </pre>
               </div>
               <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
                 <p className="mb-1 text-xs font-bold text-slate-500">Depois</p>
                 <pre className="max-h-60 overflow-auto font-mono text-[11px] whitespace-pre-wrap">
-                  {selectedAudit.afterJson
-                    ? JSON.stringify(JSON.parse(selectedAudit.afterJson), null, 2)
-                    : '—'}
+                  {formatAuditJson(selectedAudit.afterJson)}
                 </pre>
               </div>
             </div>

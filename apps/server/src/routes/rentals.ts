@@ -6,14 +6,19 @@ import {
   calculateRentalPeriodDays,
   calculateRentalPeriodUnitPriceCents,
   computeRentalWindowMs,
+  CUSTOM_ORDER_DELIVERY_MODE_LABELS,
+  CUSTOM_ORDER_TYPE_LABELS,
   doRentalWindowsOverlap,
   ErrorCode,
+  evaluateCustomOrderDelay,
   formatBRL,
   parseIsoDateParts,
   RENTAL_DELIVERY_MODE_LABELS,
   RENTAL_STATUS_META,
   shiftIsoDateDays,
   todayIsoDateSP,
+  type CustomOrderDeliveryMode,
+  type CustomOrderType,
   type FinancePaymentMethod,
   type RentalDeliveryMode,
   type RentalReturnCondition,
@@ -215,44 +220,55 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
     async (_request, reply) => {
       const todayIso = todayIsoDateSP();
 
-      const [activeOrders, pendingChargesCount, openMaintenance, unsignedContracts, expiringContractsCount] =
-        await Promise.all([
-          prisma.rentalOrder.findMany({
-            where: {status: {notIn: ['CLOSED', 'CANCELLED']}},
-            include: {allocations: {select: {id: true, unitAssetCode: true, status: true}}},
-            orderBy: [{pickupDate: 'asc'}, {pickupTime: 'asc'}],
-          }),
-          prisma.rentalCharge.count({where: {status: 'PENDING_APPROVAL'}}),
-          prisma.rentalMaintenanceOrder.findMany({
-            where: {status: {in: ['OPEN', 'IN_PROGRESS']}},
-            include: {
-              rentalUnit: {
-                include: {rentalModel: {select: {id: true, name: true, code: true}}},
-              },
+      const [
+        activeOrders,
+        pendingChargesCount,
+        openMaintenance,
+        unsignedContracts,
+        expiringContractsCount,
+        activeCustomOrders,
+      ] = await Promise.all([
+        prisma.rentalOrder.findMany({
+          where: {status: {notIn: ['CLOSED', 'CANCELLED']}},
+          include: {allocations: {select: {id: true, unitAssetCode: true, status: true}}},
+          orderBy: [{pickupDate: 'asc'}, {pickupTime: 'asc'}],
+        }),
+        prisma.rentalCharge.count({where: {status: 'PENDING_APPROVAL'}}),
+        prisma.rentalMaintenanceOrder.findMany({
+          where: {status: {in: ['OPEN', 'IN_PROGRESS']}},
+          include: {
+            rentalUnit: {
+              include: {rentalModel: {select: {id: true, name: true, code: true}}},
             },
-            orderBy: {createdAt: 'desc'},
-            take: 25,
-          }),
-          prisma.contract.findMany({
-            where: {status: {in: ['DRAFT', 'AWAITING_SIGNATURE']}},
-            select: {
-              id: true,
-              code: true,
-              customerName: true,
-              status: true,
-              pickupDate: true,
-              totalCents: true,
-            },
-            orderBy: [{pickupDate: 'asc'}, {createdAt: 'desc'}],
-            take: 15,
-          }),
-          prisma.contract.count({
-            where: {
-              status: 'ACTIVE',
-              returnDate: {gte: todayIso, lte: shiftIsoDateDays(todayIso, 7)},
-            },
-          }),
-        ]);
+          },
+          orderBy: {createdAt: 'desc'},
+          take: 25,
+        }),
+        prisma.contract.findMany({
+          where: {status: {in: ['DRAFT', 'AWAITING_SIGNATURE']}},
+          select: {
+            id: true,
+            code: true,
+            customerName: true,
+            status: true,
+            pickupDate: true,
+            totalCents: true,
+          },
+          orderBy: [{pickupDate: 'asc'}, {createdAt: 'desc'}],
+          take: 15,
+        }),
+        prisma.contract.count({
+          where: {
+            status: 'ACTIVE',
+            returnDate: {gte: todayIso, lte: shiftIsoDateDays(todayIso, 7)},
+          },
+        }),
+        prisma.customOrder.findMany({
+          where: {stage: {in: ['RECEIVED', 'IN_PRODUCTION', 'READY']}},
+          orderBy: [{dueDate: 'asc'}, {dueTime: 'asc'}],
+          take: 30,
+        }),
+      ]);
 
       const todayPickups = activeOrders.filter(
         (o) =>
@@ -294,6 +310,26 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
           };
         });
 
+      const customOrdersWithDelay = activeCustomOrders.map((co) => ({
+        id: co.id,
+        code: co.code,
+        title: co.title,
+        orderType: co.orderType,
+        stage: co.stage,
+        customerName: co.customerName,
+        assignedName: co.assignedName,
+        dueDate: co.dueDate,
+        dueTime: co.dueTime,
+        deliveryMode: co.deliveryMode,
+        remainingCents: co.remainingCents,
+        delay: evaluateCustomOrderDelay({
+          stage: co.stage,
+          dueDate: co.dueDate,
+          dueTime: co.dueTime,
+          referenceDateIso: todayIso,
+        }),
+      }));
+
       return reply.status(200).send({
         todayIso,
         counts: {
@@ -303,6 +339,9 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
           maintenanceActive: openMaintenance.length,
           unsignedContracts: unsignedContracts.length,
           expiringContracts: expiringContractsCount,
+          customOrdersInProduction: activeCustomOrders.length,
+          customOrdersOverdue: customOrdersWithDelay.filter((c) => c.delay.isOverdue).length,
+          customOrdersReady: activeCustomOrders.filter((c) => c.stage === 'READY').length,
         },
         unsignedContracts,
         todayPickups: todayPickups.map((o) => ({
@@ -326,6 +365,7 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
           unitsCount: o.allocations.length,
         })),
         overdueList,
+        customOrdersList: customOrdersWithDelay.slice(0, 10),
         maintenanceList: openMaintenance.map((m) => ({
           id: m.id,
           code: m.code,
@@ -560,9 +600,17 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
       orderBy: [{pickupDate: 'asc'}, {pickupTime: 'asc'}],
     });
 
+    const scheduleCustomOrders = await prisma.customOrder.findMany({
+      where: {
+        stage: {not: 'CANCELLED'},
+        dueDate: {gte: fromDate, lte: toDate},
+      },
+      orderBy: [{dueDate: 'asc'}, {dueTime: 'asc'}],
+    });
+
     const scheduleEvents: Array<{
       id: string;
-      eventType: 'PICKUP' | 'DELIVERY_MOUNT' | 'RETURN' | 'MAINTENANCE';
+      eventType: 'PICKUP' | 'DELIVERY_MOUNT' | 'RETURN' | 'MAINTENANCE' | 'CUSTOM_ORDER';
       date: string;
       time: string;
       code: string;
@@ -571,6 +619,7 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
       status: string;
       rentalOrderId?: string;
       maintenanceId?: string;
+      customOrderId?: string;
       isOverdue?: boolean;
     }> = [];
 
@@ -620,6 +669,32 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
           maintenanceId: m.id,
         });
       }
+    }
+
+    for (const co of scheduleCustomOrders) {
+      const delay = evaluateCustomOrderDelay({
+        stage: co.stage,
+        dueDate: co.dueDate,
+        dueTime: co.dueTime,
+        referenceDateIso: todayIso,
+      });
+      const typeLabel =
+        CUSTOM_ORDER_TYPE_LABELS[co.orderType as CustomOrderType] ?? co.orderType;
+      const modeLabel =
+        CUSTOM_ORDER_DELIVERY_MODE_LABELS[co.deliveryMode as CustomOrderDeliveryMode] ??
+        co.deliveryMode;
+      scheduleEvents.push({
+        id: `${co.id}-enc`,
+        eventType: 'CUSTOM_ORDER',
+        date: co.dueDate,
+        time: co.dueTime,
+        code: co.code,
+        title: `Encomenda: ${co.title} · ${co.customerName}`,
+        subtitle: `${typeLabel} · ${modeLabel}${co.assignedName ? ` · Resp.: ${co.assignedName}` : ''}`,
+        status: co.stage,
+        customOrderId: co.id,
+        isOverdue: delay.isOverdue,
+      });
     }
 
     scheduleEvents.sort((a, b) =>

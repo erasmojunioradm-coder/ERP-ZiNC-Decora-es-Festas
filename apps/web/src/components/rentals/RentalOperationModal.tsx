@@ -102,7 +102,7 @@ export function RentalOperationModal({rentalId, onClose}: RentalOperationModalPr
     if (!order) return;
     setActualReturnDate(todayIsoDateSP());
     const drafts: Record<string, ReturnAllocDraft> = {};
-    for (const a of order.allocations) {
+    for (const a of order.allocations ?? []) {
       drafts[a.id] = {
         returnCondition: a.returnCondition ?? 'NO_DAMAGE',
         returnNotes: a.returnNotes ?? '',
@@ -166,8 +166,17 @@ export function RentalOperationModal({rentalId, onClose}: RentalOperationModalPr
   const inspectMutation = useMutation({
     mutationFn: async () => {
       if (!order) return;
-      const allocationsPayload = order.allocations.map((alloc) => {
-        const d = returnDrafts[alloc.id]!;
+      const allocationsPayload = (order.allocations ?? []).map((alloc) => {
+        const d: ReturnAllocDraft = returnDrafts[alloc.id] ?? {
+          returnCondition: 'NO_DAMAGE',
+          returnNotes: '',
+          returnPhotoDataUrl: null,
+          repairCostText: '0,00',
+          cleaningFeeText: '0,00',
+          replacementCostText: '0,00',
+          openMaintenance: true,
+          maintenanceKind: 'REPAIR',
+        };
         return {
           allocationId: alloc.id,
           returnCondition: d.returnCondition,
@@ -323,7 +332,7 @@ export function RentalOperationModal({rentalId, onClose}: RentalOperationModalPr
       aria-labelledby="rental-op-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
     >
-      <div className="flex max-h-[93vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+      <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
           <div>
             <h2 id="rental-op-title" className="text-lg font-bold text-slate-900 dark:text-white">
@@ -338,7 +347,7 @@ export function RentalOperationModal({rentalId, onClose}: RentalOperationModalPr
                 {order.isOverdue && <StatusBadge tone="danger" label="Devolução Atrasada" />}
                 <span className="text-slate-500">
                   {order.pickupDate} ({order.pickupTime}) até {order.returnDate} ({order.returnTime}) ·{' '}
-                  {RENTAL_DELIVERY_MODE_LABELS[order.deliveryMode]}
+                  {RENTAL_DELIVERY_MODE_LABELS[order.deliveryMode] ?? order.deliveryMode}
                 </span>
               </div>
             )}
@@ -473,7 +482,7 @@ export function RentalOperationModal({rentalId, onClose}: RentalOperationModalPr
             {/* Sub-abas */}
             <div className="flex gap-1 border-b border-slate-200 px-6 pt-2 dark:border-slate-800">
               {[
-                {id: 'checklist', label: `Checklist & Conferência (${order.allocations.length} un.)`},
+                {id: 'checklist', label: `Checklist & Conferência (${order.allocations?.length ?? 0} un.)`},
                 {
                   id: 'charges',
                   label: `Avarias, Atrasos & Caução (${order.charges?.length ?? 0})`,
@@ -548,7 +557,7 @@ export function RentalOperationModal({rentalId, onClose}: RentalOperationModalPr
                   )}
 
                   <div className="space-y-4">
-                    {order.allocations.map((alloc) => {
+                    {(order.allocations ?? []).map((alloc) => {
                       const draft = returnDrafts[alloc.id];
                       const modelPhoto = alloc.rentalModel?.photos?.[0]?.dataUrl;
                       return (
@@ -864,7 +873,7 @@ export function RentalOperationModal({rentalId, onClose}: RentalOperationModalPr
                         Nenhuma cobrança adicional registrada nesta locação.
                       </p>
                     ) : (
-                      order.charges!.map((ch) => (
+                      (order.charges ?? []).map((ch) => (
                         <div key={ch.id} className="flex flex-wrap items-center justify-between gap-3 p-3.5 text-xs">
                           <div>
                             <div className="flex items-center gap-2">

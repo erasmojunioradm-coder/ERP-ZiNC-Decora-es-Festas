@@ -165,7 +165,7 @@ export function PublicContractSignPage() {
 
   if (contractQuery.isLoading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6 dark:bg-slate-950">
+      <div className="flex min-h-full items-center justify-center bg-slate-50 p-6 dark:bg-slate-950">
         <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
           Carregando documento para assinatura...
         </p>
@@ -175,7 +175,7 @@ export function PublicContractSignPage() {
 
   if (contractQuery.isError || !contractQuery.data) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6 dark:bg-slate-950">
+      <div className="flex min-h-full items-center justify-center bg-slate-50 p-6 dark:bg-slate-950">
         <div className="w-full max-w-md rounded-2xl border border-rose-200 bg-white p-6 text-center shadow-sm dark:border-rose-900/60 dark:bg-slate-900">
           <AlertTriangle className="mx-auto h-10 w-10 text-rose-600" />
           <h1 className="mt-3 text-lg font-bold text-slate-900 dark:text-white">
@@ -198,7 +198,7 @@ export function PublicContractSignPage() {
   const receiptHash = signResult?.signedDocumentHash ?? contract.signedDocumentHash;
 
   return (
-    <div className="min-h-screen bg-slate-50 py-8 px-4 dark:bg-slate-950">
+    <div className="min-h-full bg-slate-50 py-6 px-4 dark:bg-slate-950">
       <div className="mx-auto max-w-4xl space-y-6">
         {/* Cabeçalho da Loja */}
         <header className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
@@ -329,9 +329,9 @@ export function PublicContractSignPage() {
             </div>
           </div>
 
-          {contract.items.length > 0 && (
+          {(contract.items?.length ?? 0) > 0 && (
             <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 text-xs dark:divide-slate-800 dark:border-slate-800">
-              {contract.items.map((it, i) => (
+              {(contract.items ?? []).map((it, i) => (
                 <div key={i} className="flex items-center justify-between px-3.5 py-2.5">
                   <span>
                     <strong>

@@ -243,7 +243,9 @@ export function StaffAndSellersPage() {
         <div>
           <p className="font-bold text-slate-900 dark:text-white">{row.name}</p>
           <p className="text-xs text-slate-500">
-            {row.staffRole ? STAFF_ROLE_LABELS[row.staffRole] : row.jobTitle || 'Equipe ZiNC'}
+            {row.staffRole
+              ? STAFF_ROLE_LABELS[row.staffRole] ?? row.staffRole
+              : row.jobTitle || 'Equipe ZiNC'}
           </p>
         </div>
       ),
@@ -251,14 +253,16 @@ export function StaffAndSellersPage() {
     {
       key: 'employment',
       header: 'Vínculo e Diária',
-      accessor: (row) => row.dailyRateCents,
+      accessor: (row) => row.dailyRateCents ?? 0,
       render: (row) => (
         <div className="text-xs">
           <span className="rounded bg-slate-100 px-1.5 py-0.5 font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
-            {row.employmentType ? EMPLOYMENT_TYPE_LABELS[row.employmentType] : 'CLT'}
+            {row.employmentType
+              ? EMPLOYMENT_TYPE_LABELS[row.employmentType] ?? row.employmentType
+              : 'CLT'}
           </span>
           <p className="mt-1 font-semibold text-slate-800 dark:text-slate-200">
-            Diária: {formatBRL(row.dailyRateCents)}
+            Diária: {formatBRL(row.dailyRateCents ?? 0)}
           </p>
         </div>
       ),
@@ -272,9 +276,9 @@ export function StaffAndSellersPage() {
           <div className="space-y-0.5 text-[11px]">
             <StatusBadge label="Vendedor ativo" tone="success" />
             <p className="text-slate-600 dark:text-slate-300">
-              Venda: <strong>{formatBpsPercent(row.commissionSaleBps)}</strong> · Locação:{' '}
-              <strong>{formatBpsPercent(row.commissionRentalBps)}</strong> · Encomenda:{' '}
-              <strong>{formatBpsPercent(row.commissionOrderBps)}</strong>
+              Venda: <strong>{formatBpsPercent(row.commissionSaleBps ?? 0)}</strong> · Locação:{' '}
+              <strong>{formatBpsPercent(row.commissionRentalBps ?? 0)}</strong> · Encomenda:{' '}
+              <strong>{formatBpsPercent(row.commissionOrderBps ?? 0)}</strong>
             </p>
           </div>
         ) : (
@@ -326,12 +330,12 @@ export function StaffAndSellersPage() {
                     jobTitle: row.jobTitle ?? '',
                     staffRole: (row.staffRole ?? 'ATENDENTE') as StaffRoleType,
                     employmentType: (row.employmentType ?? 'CLT') as EmploymentType,
-                    dailyRateText: (row.dailyRateCents / 100).toFixed(2).replace('.', ','),
+                    dailyRateText: ((row.dailyRateCents ?? 0) / 100).toFixed(2).replace('.', ','),
                     availabilitySummary: row.availabilitySummary ?? '',
-                    isSeller: row.isSeller,
-                    commissionSalePct: (row.commissionSaleBps / 100).toFixed(2).replace('.', ','),
-                    commissionRentalPct: (row.commissionRentalBps / 100).toFixed(2).replace('.', ','),
-                    commissionOrderPct: (row.commissionOrderBps / 100).toFixed(2).replace('.', ','),
+                    isSeller: Boolean(row.isSeller),
+                    commissionSalePct: ((row.commissionSaleBps ?? 0) / 100).toFixed(2).replace('.', ','),
+                    commissionRentalPct: ((row.commissionRentalBps ?? 0) / 100).toFixed(2).replace('.', ','),
+                    commissionOrderPct: ((row.commissionOrderBps ?? 0) / 100).toFixed(2).replace('.', ','),
                     notes: row.notes ?? '',
                   });
                   setFormOpen(true);
@@ -378,7 +382,7 @@ export function StaffAndSellersPage() {
   ];
 
   return (
-    <div className="w-full space-y-6">
+    <div className="w-full min-w-0 space-y-4">
       <PageHeader
         kicker="Clientes e Comercial"
         title="Equipe, Montadores e Comissões de Vendedores"
@@ -410,7 +414,7 @@ export function StaffAndSellersPage() {
         }
       />
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="Equipe ativa"
           value={String(stats.total)}
@@ -442,7 +446,7 @@ export function StaffAndSellersPage() {
         title="Membros da Equipe e Regras de Comissão"
         description="Percentuais distintos por venda de produto, locação de acervo e encomenda sob medida."
       >
-        <div className="mb-4 grid grid-cols-1 gap-3 md:grid-cols-[1.5fr_1fr_auto]">
+        <div className="mb-3 grid grid-cols-1 gap-3 md:grid-cols-[1.5fr_1fr_auto]">
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input

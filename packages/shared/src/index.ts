@@ -17,4 +17,9 @@ export * from './contracts.js';
 export * from './contract-pdf.js';
 export * from './pos.js';
 export * from './pos-receipt.js';
+export * from './custom-orders.js';
+export * from './custom-order-pdf.js';
+export * from './payments.js';
+export * from './payment-pdf.js';
+
 

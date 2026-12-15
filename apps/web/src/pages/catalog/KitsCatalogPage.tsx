@@ -269,9 +269,11 @@ export function KitsCatalogPage() {
       key: 'kit',
       header: 'Kit / Tema',
       render: (row) => {
-        const cover = row.photos[0]?.dataUrl;
+        const photos = row.photos ?? [];
+        const items = row.items ?? [];
+        const cover = photos[0]?.dataUrl;
         return (
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             {cover ? (
               <img
                 src={cover}
@@ -286,7 +288,7 @@ export function KitsCatalogPage() {
             <div className="min-w-0">
               <p className="truncate font-semibold text-slate-900 dark:text-white">{row.name}</p>
               <p className="font-mono text-[11px] text-slate-500">
-                {row.code} · {row.items.length} componente(s)
+                {row.code} · {items.length} componente(s)
                 {row.theme ? ` · ${row.theme}` : ''}
               </p>
             </div>
@@ -364,8 +366,8 @@ export function KitsCatalogPage() {
                   promoPriceCents: row.promoPriceCents,
                   depositCents: row.depositCents,
                   notes: row.notes ?? '',
-                  items: row.items.map((it) => ({...it})),
-                  photos: row.photos.map((ph) => ({...ph})),
+                  items: (row.items ?? []).map((it) => ({...it})),
+                  photos: (row.photos ?? []).map((ph) => ({...ph})),
                 });
                 setFormOpen(true);
               }}
@@ -387,7 +389,7 @@ export function KitsCatalogPage() {
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-4">
       <PageHeader
         title="Kits Pegue e Monte e Pacotes"
         subtitle="Monte combos por tema agrupando peças de locação, artigos de venda e serviços, com verificação de disponibilidade por data."
@@ -408,7 +410,7 @@ export function KitsCatalogPage() {
         }
       />
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
         <StatCard label="Kits Cadastrados" value={String(kits.length)} hint="Combos prontos" />
         <StatCard
           label="Pegue e Monte"
@@ -423,7 +425,7 @@ export function KitsCatalogPage() {
       </div>
 
       <SectionCard title="Catálogo de Kits">
-        <div className="mb-4 flex flex-wrap items-center gap-2.5">
+        <div className="mb-3 flex flex-wrap items-center gap-2.5">
           <div className="relative min-w-[240px] flex-1 max-w-md">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
@@ -462,7 +464,7 @@ export function KitsCatalogPage() {
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
         >
-          <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
               <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                 {form.id ? `Editar Kit (${form.code})` : 'Novo Kit / Combo'}
@@ -755,7 +757,7 @@ export function KitsCatalogPage() {
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
         >
-          <div className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
               <div>
                 <h2 className="text-lg font-bold text-slate-900 dark:text-white">

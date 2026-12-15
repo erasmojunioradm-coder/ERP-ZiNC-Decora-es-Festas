@@ -30,8 +30,8 @@ export function Sidebar({
   );
 
   const navContent = (collapsed: boolean) => (
-    <div className="flex h-full flex-col">
-      <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3.5 dark:border-slate-800">
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-3.5 py-3 dark:border-slate-800">
         {!collapsed && (
           <div className="flex min-w-0 items-center gap-2.5">
             <div
@@ -70,9 +70,9 @@ export function Sidebar({
 
       <nav
         aria-label="Menu principal da ZiNC Decorações & Festas"
-        className="flex-1 overflow-y-auto px-3 py-4"
+        className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2.5 py-3"
       >
-        <ul className="space-y-1.5">
+        <ul className="space-y-1">
           {primarySections.map(({group, tabs}) => {
             const Icon = group.icon;
             const isSectionActive =
@@ -95,7 +95,7 @@ export function Sidebar({
                   onClick={onCloseMobile}
                   title={tooltipText}
                   aria-label={group.label}
-                  className={`flex min-h-[46px] items-center rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${
+                  className={`flex min-h-[42px] items-center rounded-xl px-3 py-2 text-sm font-medium transition-colors ${
                     collapsed ? 'justify-center' : 'justify-between gap-2'
                   } ${
                     isSectionActive
@@ -125,8 +125,8 @@ export function Sidebar({
     <>
       {/* Barra lateral Desktop */}
       <aside
-        className={`hidden lg:flex lg:flex-col lg:shrink-0 border-r border-slate-200 bg-white transition-[width] duration-200 dark:border-slate-800 dark:bg-slate-950 ${
-          sidebarCollapsed ? 'w-20' : 'w-68'
+        className={`hidden h-full min-h-0 lg:flex lg:flex-col lg:shrink-0 border-r border-slate-200 bg-white transition-[width] duration-200 dark:border-slate-800 dark:bg-slate-950 ${
+          sidebarCollapsed ? 'w-20' : 'w-64'
         }`}
       >
         {navContent(sidebarCollapsed)}

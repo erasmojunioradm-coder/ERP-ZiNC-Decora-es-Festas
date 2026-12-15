@@ -320,7 +320,7 @@ export function ImportWizardModal({
       aria-modal="true"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4"
     >
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-6 py-4 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
             <FileSpreadsheet className="h-5 w-5 text-violet-600" />
@@ -479,9 +479,9 @@ export function ImportWizardModal({
                 </div>
               )}
 
-              <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+              <div className="max-h-56 overflow-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                <table className="w-full min-w-[560px] text-left text-xs">
+                  <thead className="sticky top-0 z-10 bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                     <tr>
                       <th className="px-3 py-2">Linha</th>
                       <th className="px-3 py-2">Nome</th>
@@ -525,7 +525,7 @@ export function ImportWizardModal({
                 </div>
               </div>
 
-              {result.errors.length > 0 && (
+              {(result.errors ?? []).length > 0 && (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <p className="text-xs font-bold text-slate-700 dark:text-slate-200">
@@ -540,9 +540,9 @@ export function ImportWizardModal({
                       Baixar relatório de erros (.csv)
                     </button>
                   </div>
-                  <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-100 dark:bg-slate-800">
+                  <div className="max-h-56 overflow-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                    <table className="w-full min-w-[460px] text-left text-xs">
+                      <thead className="sticky top-0 z-10 bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                         <tr>
                           <th className="px-3 py-2">Linha</th>
                           <th className="px-3 py-2">Nome</th>
@@ -550,7 +550,7 @@ export function ImportWizardModal({
                         </tr>
                       </thead>
                       <tbody>
-                        {result.errors.map((err, idx) => (
+                        {(result.errors ?? []).map((err, idx) => (
                           <tr
                             key={`${err.rowNumber}-${idx}`}
                             className="border-t border-slate-100 dark:border-slate-800"

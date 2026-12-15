@@ -282,7 +282,7 @@ export function RentalFormModal({open, onClose, onCreated}: RentalFormModalProps
       aria-labelledby="rental-form-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
     >
-      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+      <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
           <div>
             <h2 id="rental-form-title" className="text-lg font-bold text-slate-900 dark:text-white">
@@ -335,15 +335,16 @@ export function RentalFormModal({open, onClose, onCreated}: RentalFormModalProps
               )}
               {!selectedCustomer &&
                 customerSearch.trim().length >= 2 &&
-                (customersQuery.data?.customers.length ?? 0) > 0 && (
+                (customersQuery.data?.customers?.length ?? 0) > 0 && (
                   <div className="rounded-xl border border-slate-200 bg-slate-50 divide-y divide-slate-200 dark:border-slate-700 dark:bg-slate-950 dark:divide-slate-800">
-                    {customersQuery.data!.customers.map((c) => (
+                    {(customersQuery.data?.customers ?? []).map((c) => (
                       <button
                         key={c.id}
                         type="button"
                         onClick={() => {
                           setSelectedCustomer(c);
-                          const addr = c.addresses.find((a) => a.isPrimary) ?? c.addresses[0];
+                          const addresses = c.addresses ?? [];
+                          const addr = addresses.find((a) => a.isPrimary) ?? addresses[0];
                           if (addr && !deliveryAddress) {
                             setDeliveryAddress(
                               `${addr.street}, ${addr.number} - ${addr.neighborhood}, ${addr.city}/${addr.state}`,
@@ -353,7 +354,7 @@ export function RentalFormModal({open, onClose, onCreated}: RentalFormModalProps
                         className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-violet-50 dark:hover:bg-violet-950/40 cursor-pointer"
                       >
                         <span className="font-semibold">{c.name}</span>
-                        <span className="text-slate-500">{c.phones[0]?.phone ?? c.document ?? ''}</span>
+                        <span className="text-slate-500">{c.phones?.[0]?.phone ?? c.document ?? ''}</span>
                       </button>
                     ))}
                   </div>
@@ -504,15 +505,16 @@ export function RentalFormModal({open, onClose, onCreated}: RentalFormModalProps
             {lines.length > 0 && (
               <div className="divide-y divide-slate-200 rounded-2xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
                 {lines.map((line, idx) => {
-                  const avail = availabilityQuery.data?.items[idx];
+                  const avail = availabilityQuery.data?.items?.[idx];
+                  const firstConflict = avail?.conflicts?.[0];
                   return (
                     <div key={line.key} className="flex flex-wrap items-center justify-between gap-3 p-3 text-xs">
                       <div className="min-w-[220px] flex-1">
                         <p className="font-semibold text-slate-900 dark:text-white">{line.name}</p>
-                        {avail && !avail.isAvailable && avail.conflicts[0] && (
+                        {avail && !avail.isAvailable && firstConflict && (
                           <p className="mt-0.5 flex items-center gap-1 text-[11px] text-rose-600">
                             <AlertTriangle className="h-3 w-3" />
-                            {avail.conflicts[0].description}
+                            {firstConflict.description}
                           </p>
                         )}
                       </div>

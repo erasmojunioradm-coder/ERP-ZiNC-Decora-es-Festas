@@ -136,9 +136,9 @@ export function PriceHistoryAndTurnoverModal({
         </div>
 
         {tab === 'history' ? (
-          <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-300">
+          <div className="mt-4 max-h-72 overflow-auto rounded-xl border border-slate-200 dark:border-slate-800">
+            <table className="w-full min-w-[600px] text-left text-xs">
+              <thead className="sticky top-0 z-10 bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-300">
                 <tr>
                   <th className="px-3 py-2.5 font-semibold">Data</th>
                   <th className="px-3 py-2.5 font-semibold">Item</th>
@@ -206,13 +206,13 @@ export function PriceHistoryAndTurnoverModal({
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    Produtos sem giro ({reportsQuery.data.idleProducts.length})
+                    Produtos sem giro ({(reportsQuery.data.idleProducts ?? []).length})
                   </h3>
                   <div className="mt-2 max-h-48 space-y-1.5 overflow-y-auto text-xs">
-                    {reportsQuery.data.idleProducts.length === 0 ? (
+                    {(reportsQuery.data.idleProducts ?? []).length === 0 ? (
                       <p className="text-slate-500">Nenhum produto parado neste período.</p>
                     ) : (
-                      reportsQuery.data.idleProducts.map((p) => (
+                      (reportsQuery.data.idleProducts ?? []).map((p) => (
                         <div
                           key={p.id}
                           className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5 dark:bg-slate-950"
@@ -229,13 +229,13 @@ export function PriceHistoryAndTurnoverModal({
 
                 <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    Acervo de locação sem giro ({reportsQuery.data.idleRentals.length})
+                    Acervo de locação sem giro ({(reportsQuery.data.idleRentals ?? []).length})
                   </h3>
                   <div className="mt-2 max-h-48 space-y-1.5 overflow-y-auto text-xs">
-                    {reportsQuery.data.idleRentals.length === 0 ? (
+                    {(reportsQuery.data.idleRentals ?? []).length === 0 ? (
                       <p className="text-slate-500">Todas as peças tiveram saída recente.</p>
                     ) : (
-                      reportsQuery.data.idleRentals.map((r) => (
+                      (reportsQuery.data.idleRentals ?? []).map((r) => (
                         <div
                           key={r.id}
                           className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5 dark:bg-slate-950"

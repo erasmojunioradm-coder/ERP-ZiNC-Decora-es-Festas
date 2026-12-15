@@ -20,8 +20,12 @@ export function BarChart2D({
   valueFormatter?: (value: number) => string;
   fileName?: string;
 }) {
+  const safeData = (Array.isArray(data) ? data : []).map((d) => ({
+    ...d,
+    value: Number.isFinite(d?.value) ? Math.max(0, d.value) : 0,
+  }));
   const [hovered, setHovered] = useState<number | null>(null);
-  const maxVal = Math.max(1, ...data.map((d) => d.value));
+  const maxVal = Math.max(1, ...safeData.map((d) => d.value));
   const width = 560;
   const height = 240;
   const padX = 36;
@@ -29,7 +33,7 @@ export function BarChart2D({
   const padBottom = 38;
   const plotW = width - padX * 2;
   const plotH = height - padTop - padBottom;
-  const slotW = plotW / Math.max(1, data.length);
+  const slotW = plotW / Math.max(1, safeData.length);
   const barW = Math.min(48, slotW * 0.62);
 
   return (
@@ -41,18 +45,18 @@ export function BarChart2D({
         {key: 'label', label: 'Categoria'},
         {key: 'value', label: 'Valor', align: 'right'},
       ]}
-      tableRows={data.map((d) => ({
+      tableRows={safeData.map((d) => ({
         label: d.label,
         value: d.formattedValue ?? valueFormatter(d.value),
       }))}
     >
       {(svgRef) => (
         <div className="relative">
-          {hovered !== null && data[hovered] && (
+          {hovered !== null && safeData[hovered] && (
             <div className="mb-2 flex items-center justify-between rounded-xl border border-violet-200 bg-violet-50/80 px-3 py-1.5 text-xs text-violet-950 dark:border-violet-800 dark:bg-violet-950/60 dark:text-violet-100">
-              <span className="font-semibold">{data[hovered].label}</span>
+              <span className="font-semibold">{safeData[hovered].label}</span>
               <span className="font-mono font-bold tabular-nums">
-                {data[hovered].formattedValue ?? valueFormatter(data[hovered].value)}
+                {safeData[hovered].formattedValue ?? valueFormatter(safeData[hovered].value)}
               </span>
             </div>
           )}
@@ -71,14 +75,14 @@ export function BarChart2D({
               stroke="#CBD5E1"
               strokeWidth="1"
             />
-            {data.map((item, idx) => {
+            {safeData.map((item, idx) => {
               const barH = Math.max(4, (item.value / maxVal) * plotH);
               const x = padX + idx * slotW + (slotW - barW) / 2;
               const y = padTop + plotH - barH;
               const fill = CHART_PALETTE[idx % CHART_PALETTE.length] ?? '#7C3AED';
               return (
                 <g
-                  key={item.label}
+                  key={`${item.label}-${idx}`}
                   onMouseEnter={() => setHovered(idx)}
                   onMouseLeave={() => setHovered(null)}
                   className="cursor-pointer"
@@ -148,10 +152,15 @@ export function StackedColumnChart2D({
   valueFormatter?: (value: number) => string;
   fileName?: string;
 }) {
+  const safeData = Array.isArray(data) ? data : [];
+  const safeSeries = Array.isArray(series) ? series : [];
   const [hovered, setHovered] = useState<number | null>(null);
 
-  const totals = data.map((row) =>
-    series.reduce((sum, s) => sum + (row.values[s.key] ?? 0), 0),
+  const totals = safeData.map((row) =>
+    safeSeries.reduce((sum, s) => {
+      const val = row?.values?.[s.key] ?? 0;
+      return sum + (Number.isFinite(val) ? Math.max(0, val) : 0);
+    }, 0),
   );
   const maxTotal = Math.max(1, ...totals);
 
@@ -162,7 +171,7 @@ export function StackedColumnChart2D({
   const padBottom = 38;
   const plotW = width - padX * 2;
   const plotH = height - padTop - padBottom;
-  const slotW = plotW / Math.max(1, data.length);
+  const slotW = plotW / Math.max(1, safeData.length);
   const barW = Math.min(44, slotW * 0.58);
 
   return (
@@ -172,16 +181,17 @@ export function StackedColumnChart2D({
       fileName={fileName}
       tableColumns={[
         {key: 'label', label: 'Período'},
-        ...series.map((s) => ({key: s.key, label: s.label, align: 'right' as const})),
+        ...safeSeries.map((s) => ({key: s.key, label: s.label, align: 'right' as const})),
         {key: 'total', label: 'Total', align: 'right'},
       ]}
-      tableRows={data.map((row, idx) => {
+      tableRows={safeData.map((row, idx) => {
         const mapped: Record<string, string | number> = {
           label: row.label,
           total: valueFormatter(totals[idx] ?? 0),
         };
-        for (const s of series) {
-          mapped[s.key] = valueFormatter(row.values[s.key] ?? 0);
+        for (const s of safeSeries) {
+          const val = row?.values?.[s.key] ?? 0;
+          mapped[s.key] = valueFormatter(Number.isFinite(val) ? val : 0);
         }
         return mapped;
       })}
@@ -190,7 +200,7 @@ export function StackedColumnChart2D({
         <div className="space-y-3">
           {/* Legenda */}
           <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600 dark:text-slate-300">
-            {series.map((s, sIdx) => (
+            {safeSeries.map((s, sIdx) => (
               <span key={s.key} className="inline-flex items-center gap-1.5">
                 <span
                   className="h-3 w-3 rounded-sm"
@@ -201,12 +211,12 @@ export function StackedColumnChart2D({
             ))}
           </div>
 
-          {hovered !== null && data[hovered] && (
+          {hovered !== null && safeData[hovered] && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-violet-200 bg-violet-50/80 px-3 py-1.5 text-xs dark:border-violet-800 dark:bg-violet-950/60">
-              <span className="font-semibold">{data[hovered].label}</span>
+              <span className="font-semibold">{safeData[hovered].label}</span>
               <span className="font-mono tabular-nums">
-                {series
-                  .map((s) => `${s.label}: ${valueFormatter(data[hovered]?.values[s.key] ?? 0)}`)
+                {safeSeries
+                  .map((s) => `${s.label}: ${valueFormatter(safeData[hovered]?.values?.[s.key] ?? 0)}`)
                   .join(' · ')}
               </span>
             </div>
@@ -227,20 +237,21 @@ export function StackedColumnChart2D({
               stroke="#CBD5E1"
               strokeWidth="1"
             />
-            {data.map((row, idx) => {
+            {safeData.map((row, idx) => {
               const x = padX + idx * slotW + (slotW - barW) / 2;
               let currentBottom = padTop + plotH;
               const total = totals[idx] ?? 0;
 
               return (
                 <g
-                  key={row.label}
+                  key={`${row.label}-${idx}`}
                   onMouseEnter={() => setHovered(idx)}
                   onMouseLeave={() => setHovered(null)}
                   className="cursor-pointer"
                 >
-                  {series.map((s, sIdx) => {
-                    const val = row.values[s.key] ?? 0;
+                  {safeSeries.map((s, sIdx) => {
+                    const rawVal = row?.values?.[s.key] ?? 0;
+                    const val = Number.isFinite(rawVal) ? Math.max(0, rawVal) : 0;
                     const segH = (val / maxTotal) * plotH;
                     currentBottom -= segH;
                     const fill = s.color ?? CHART_PALETTE[sIdx % CHART_PALETTE.length] ?? '#7C3AED';

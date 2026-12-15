@@ -39,7 +39,7 @@ export function VisualCatalogPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-4">
       <PageHeader
         title="Catálogo Visual para Atendimento"
         subtitle="Modo rápido de consulta para mostrar opções ao cliente no balcão ou tablet, sem bloquear estoque."
@@ -113,10 +113,10 @@ export function VisualCatalogPage() {
           description="Cadastre produtos, peças de locação ou kits Pegue e Monte para exibi-los aqui durante o atendimento."
         />
       ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {items.map((card) => {
             const Icon = getTypeIcon(card.itemType);
-            const cover = card.photos[0]?.dataUrl;
+            const cover = (card.photos ?? [])[0]?.dataUrl;
             return (
               <div
                 key={`${card.itemType}-${card.id}`}
@@ -190,7 +190,7 @@ export function VisualCatalogPage() {
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
         >
-          <div className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
               <div>
                 <p className="font-mono text-xs font-semibold text-violet-600 dark:text-violet-400">
@@ -212,9 +212,9 @@ export function VisualCatalogPage() {
             <div className="mt-5 grid grid-cols-1 gap-6 md:grid-cols-12">
               <div className="space-y-3 md:col-span-6">
                 <div className="aspect-square overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 dark:border-slate-800 dark:bg-slate-950">
-                  {selectedCard.photos[activePhotoIndex]?.dataUrl ? (
+                  {(selectedCard.photos ?? [])[activePhotoIndex]?.dataUrl ? (
                     <img
-                      src={selectedCard.photos[activePhotoIndex]!.dataUrl}
+                      src={(selectedCard.photos ?? [])[activePhotoIndex]!.dataUrl}
                       alt={selectedCard.name}
                       className="h-full w-full object-cover"
                     />
@@ -224,9 +224,9 @@ export function VisualCatalogPage() {
                     </div>
                   )}
                 </div>
-                {selectedCard.photos.length > 1 && (
+                {(selectedCard.photos ?? []).length > 1 && (
                   <div className="grid grid-cols-4 gap-2">
-                    {selectedCard.photos.map((ph, idx) => (
+                    {(selectedCard.photos ?? []).map((ph, idx) => (
                       <button
                         key={ph.id}
                         type="button"
@@ -268,13 +268,13 @@ export function VisualCatalogPage() {
                     </p>
                   )}
 
-                  {selectedCard.specs.length > 0 && (
+                  {(selectedCard.specs ?? []).length > 0 && (
                     <div className="space-y-1.5 rounded-xl border border-slate-200 p-3 text-xs dark:border-slate-800">
                       <p className="font-bold text-slate-700 dark:text-slate-200">
                         Especificações / Itens:
                       </p>
                       <ul className="list-disc space-y-1 pl-4 text-slate-600 dark:text-slate-300">
-                        {selectedCard.specs.map((spec, idx) => (
+                        {(selectedCard.specs ?? []).map((spec, idx) => (
                           <li key={idx}>{spec}</li>
                         ))}
                       </ul>

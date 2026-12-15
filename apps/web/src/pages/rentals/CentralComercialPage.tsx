@@ -1,5 +1,7 @@
-import {useQuery} from '@tanstack/react-query';
+import {useQuery, useQueryClient} from '@tanstack/react-query';
 import {
+  CUSTOM_ORDER_STAGE_META,
+  CUSTOM_ORDER_TYPE_LABELS,
   formatBRL,
   QUOTE_KIND_LABELS,
   QUOTE_STATUS_META,
@@ -11,12 +13,16 @@ import {
   CheckCircle2,
   Download,
   FileText,
+  FolderKanban,
   MessageCircle,
   Plus,
   Search,
   Sparkles,
 } from 'lucide-react';
 import {useMemo, useState} from 'react';
+import {CustomOrderDetailModal} from '../../components/custom-orders/CustomOrderDetailModal.js';
+import {CustomOrderFormModal} from '../../components/custom-orders/CustomOrderFormModal.js';
+import type {CustomOrderSummary} from '../../components/custom-orders/custom-order-types.js';
 import {QuoteDetailAndConvertModal} from '../../components/rentals/QuoteDetailAndConvertModal.js';
 import {QuoteFormModal} from '../../components/rentals/QuoteFormModal.js';
 import {RentalFormModal} from '../../components/rentals/RentalFormModal.js';
@@ -46,30 +52,39 @@ interface CommercialCentralResponse {
     overdueReturnsCount: number;
     openQuotesTotalCents: number;
     activeRentalsTotalCents: number;
+    activeCustomOrdersCount?: number;
+    overdueCustomOrdersCount?: number;
+    activeCustomOrdersTotalCents?: number;
   };
   quotes: RentalQuoteRecord[];
   rentals: RentalOrderRecord[];
-  customOrders: unknown[];
+  customOrders: CustomOrderSummary[];
 }
 
-type CentralFilter = 'ALL' | 'QUOTES' | 'RENTALS' | 'OVERDUE' | 'ORDERS_SOON';
+type CentralFilter = 'ALL' | 'QUOTES' | 'RENTALS' | 'CUSTOM_ORDERS' | 'OVERDUE';
 
 export function CentralComercialPage() {
   const {showToast} = useToast();
   const {user, hasPermission} = useAuth();
+  const queryClient = useQueryClient();
 
   const canCreateQuote =
     Boolean(user?.isOwner) || hasPermission('quotes:create') || hasPermission('pos:operate');
   const canCreateRental =
     Boolean(user?.isOwner) || hasPermission('rentals:edit') || hasPermission('pos:operate');
+  const canCreateCustomOrder =
+    Boolean(user?.isOwner) || hasPermission('orders:edit');
 
   const [filter, setFilter] = useState<CentralFilter>('ALL');
   const [search, setSearch] = useState('');
 
   const [newQuoteOpen, setNewQuoteOpen] = useState(false);
   const [newRentalOpen, setNewRentalOpen] = useState(false);
+  const [newCustomOrderOpen, setNewCustomOrderOpen] = useState(false);
+  const [editingCustomOrder, setEditingCustomOrder] = useState<CustomOrderSummary | null>(null);
   const [selectedQuoteId, setSelectedQuoteId] = useState<string | null>(null);
   const [selectedRentalId, setSelectedRentalId] = useState<string | null>(null);
+  const [selectedCustomOrderId, setSelectedCustomOrderId] = useState<string | null>(null);
 
   const centralQuery = useQuery({
     queryKey: ['commercial-central', search],
@@ -83,23 +98,24 @@ export function CentralComercialPage() {
 
   const unifiedRows = useMemo(() => {
     if (!data) return [];
-    const quotesList = data.quotes.map((q) => ({
+    const quotesList = (data.quotes ?? []).map((q) => ({
       rowKey: `quote-${q.id}`,
       channel: 'QUOTE' as const,
       id: q.id,
       code: q.code,
       customerName: q.customerName,
-      subtitle: `${QUOTE_KIND_LABELS[q.kind]}${q.eventTheme ? ` · ${q.eventTheme}` : ''}`,
+      subtitle: `${QUOTE_KIND_LABELS[q.kind] ?? q.kind}${q.eventTheme ? ` · ${q.eventTheme}` : ''}`,
       dateWindow: `${q.pickupDate} → ${q.returnDate}`,
       statusLabel: QUOTE_STATUS_META[q.effectiveStatus]?.label ?? q.effectiveStatus,
       statusTone: QUOTE_STATUS_META[q.effectiveStatus]?.tone ?? ('neutral' as const),
-      totalCents: q.totalCents,
+      totalCents: q.totalCents ?? 0,
       isOverdue: false,
       quote: q,
       rental: null as RentalOrderRecord | null,
+      customOrder: null as CustomOrderSummary | null,
     }));
 
-    const rentalsList = data.rentals.map((r) => ({
+    const rentalsList = (data.rentals ?? []).map((r) => ({
       rowKey: `rental-${r.id}`,
       channel: 'RENTAL' as const,
       id: r.id,
@@ -113,17 +129,41 @@ export function CentralComercialPage() {
       statusTone: r.isOverdue
         ? ('danger' as const)
         : RENTAL_STATUS_META[r.status]?.tone ?? ('neutral' as const),
-      totalCents: r.totalCents,
-      isOverdue: r.isOverdue,
+      totalCents: r.totalCents ?? 0,
+      isOverdue: Boolean(r.isOverdue),
       quote: null as RentalQuoteRecord | null,
       rental: r,
+      customOrder: null as CustomOrderSummary | null,
     }));
+
+    const customOrdersList = (data.customOrders ?? []).map((co) => {
+      const stageMeta = CUSTOM_ORDER_STAGE_META[co.stage] ?? CUSTOM_ORDER_STAGE_META.RECEIVED;
+      const isLate = Boolean(co.delay?.isOverdue);
+      return {
+        rowKey: `custom-${co.id}`,
+        channel: 'CUSTOM_ORDER' as const,
+        id: co.id,
+        code: co.code,
+        customerName: co.customerName,
+        subtitle: `${co.title} · ${CUSTOM_ORDER_TYPE_LABELS[co.orderType] ?? co.orderType}`,
+        dateWindow: `${co.dueDate} às ${co.dueTime}`,
+        statusLabel: isLate ? `${stageMeta.label} · ATRASADA` : stageMeta.label,
+        statusTone: isLate ? ('danger' as const) : stageMeta.tone,
+        totalCents: co.totalCents,
+        isOverdue: isLate,
+        quote: null as RentalQuoteRecord | null,
+        rental: null as RentalOrderRecord | null,
+        customOrder: co,
+      };
+    });
 
     if (filter === 'QUOTES') return quotesList;
     if (filter === 'RENTALS') return rentalsList;
-    if (filter === 'OVERDUE') return rentalsList.filter((r) => r.isOverdue);
-    if (filter === 'ORDERS_SOON') return [];
-    return [...quotesList, ...rentalsList];
+    if (filter === 'CUSTOM_ORDERS') return customOrdersList;
+    if (filter === 'OVERDUE') {
+      return [...rentalsList, ...customOrdersList].filter((r) => r.isOverdue);
+    }
+    return [...quotesList, ...rentalsList, ...customOrdersList];
   }, [data, filter]);
 
   const handleDownloadPdf = async (quoteId: string, code: string) => {
@@ -140,28 +180,41 @@ export function CentralComercialPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-4">
       <PageHeader
         kicker="Central Comercial Integrada"
-        title="Orçamentos, Reservas e Locações"
-        subtitle="Acompanhe em uma só lista tudo o que está em negociação, reservado, em locação ou com devolução atrasada — com conversão e cobrança em 1 clique."
+        title="Orçamentos, Reservas, Locações e Encomendas"
+        subtitle="Acompanhe em uma só lista tudo o que está em negociação, reservado, em locação ou em produção sob medida — com conversão e cobrança em 1 clique."
         actions={
           <div className="flex flex-wrap gap-2">
             {canCreateQuote && (
               <button
                 type="button"
                 onClick={() => setNewQuoteOpen(true)}
-                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-violet-300 bg-violet-50 px-4 text-xs font-semibold text-violet-700 hover:bg-violet-100 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-300 cursor-pointer"
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-violet-300 bg-violet-50 px-4 text-xs font-semibold text-violet-700 hover:bg-violet-100 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-300 cursor-pointer"
               >
                 <FileText className="h-4 w-4" />
                 Novo Orçamento
+              </button>
+            )}
+            {canCreateCustomOrder && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingCustomOrder(null);
+                  setNewCustomOrderOpen(true);
+                }}
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 text-xs font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300 cursor-pointer"
+              >
+                <FolderKanban className="h-4 w-4" />
+                Nova Encomenda
               </button>
             )}
             {canCreateRental && (
               <button
                 type="button"
                 onClick={() => setNewRentalOpen(true)}
-                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-violet-600 px-4 text-sm font-semibold text-white hover:bg-violet-700 cursor-pointer"
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-violet-600 px-4 text-sm font-semibold text-white hover:bg-violet-700 cursor-pointer"
               >
                 <Plus className="h-4 w-4" />
                 Nova Reserva / Locação
@@ -171,7 +224,7 @@ export function CentralComercialPage() {
         }
       />
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
           label="Orçamentos em Aberto"
           value={String(data?.kpis.openQuotesCount ?? 0)}
@@ -181,12 +234,12 @@ export function CentralComercialPage() {
           onClick={() => setFilter('QUOTES')}
         />
         <StatCard
-          label="Aprovados p/ Converter"
-          value={String(data?.kpis.approvedQuotesCount ?? 0)}
-          hint="Prontos para virar locação"
-          icon={CheckCircle2}
+          label="Encomendas Ativas"
+          value={String(data?.kpis.activeCustomOrdersCount ?? 0)}
+          hint={`${formatBRL(data?.kpis.activeCustomOrdersTotalCents ?? 0)} sob medida`}
+          icon={FolderKanban}
           tone="emerald"
-          onClick={() => setFilter('QUOTES')}
+          onClick={() => setFilter('CUSTOM_ORDERS')}
         />
         <StatCard
           label="Locações & Reservas Ativas"
@@ -197,11 +250,17 @@ export function CentralComercialPage() {
           onClick={() => setFilter('RENTALS')}
         />
         <StatCard
-          label="Devoluções Atrasadas"
-          value={String(data?.kpis.overdueReturnsCount ?? 0)}
-          hint="Atenção imediata no acervo"
+          label="Locações / Encomendas Atrasadas"
+          value={String(
+            (data?.kpis.overdueReturnsCount ?? 0) + (data?.kpis.overdueCustomOrdersCount ?? 0),
+          )}
+          hint={`${data?.kpis.overdueReturnsCount ?? 0} locações · ${data?.kpis.overdueCustomOrdersCount ?? 0} encomendas`}
           icon={AlertTriangle}
-          tone={(data?.kpis.overdueReturnsCount ?? 0) > 0 ? 'rose' : 'emerald'}
+          tone={
+            (data?.kpis.overdueReturnsCount ?? 0) + (data?.kpis.overdueCustomOrdersCount ?? 0) > 0
+              ? 'rose'
+              : 'emerald'
+          }
           onClick={() => setFilter('OVERDUE')}
         />
       </div>
@@ -216,8 +275,8 @@ export function CentralComercialPage() {
                 {id: 'ALL', label: 'Todos'},
                 {id: 'QUOTES', label: 'Orçamentos'},
                 {id: 'RENTALS', label: 'Reservas & Locações'},
+                {id: 'CUSTOM_ORDERS', label: 'Encomendas Sob Medida'},
                 {id: 'OVERDUE', label: 'Atrasadas'},
-                {id: 'ORDERS_SOON', label: 'Encomendas (Etapa 12)'},
               ].map((btn) => (
                 <button
                   key={btn.id}
@@ -247,24 +306,19 @@ export function CentralComercialPage() {
           </div>
         }
       >
-        {filter === 'ORDERS_SOON' ? (
-          <EmptyState
-            title="Encomendas personalizadas integradas na Etapa 12"
-            description="Quando as encomendas sob medida de arcos de balões e painéis entrarem em operação na Etapa 12, elas aparecerão automaticamente aqui junto aos orçamentos e locações."
-          />
-        ) : unifiedRows.length === 0 ? (
+        {unifiedRows.length === 0 ? (
           <EmptyState
             title="Nenhum registro comercial encontrado"
-            description="Crie um novo orçamento ou reserva para começar a acompanhar propostas e locações pela Central Comercial."
+            description="Crie um orçamento, reserva ou encomenda sob medida para acompanhar tudo pela Central Comercial."
           />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800">
+          <div className="max-h-[58vh] overflow-auto">
+            <table className="w-full min-w-[820px] text-left text-xs">
+              <thead className="sticky top-0 z-10 bg-slate-50/95 backdrop-blur-xs dark:bg-slate-950/95">
+                <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
                   <th className="py-2.5 pr-3 font-semibold">Canal / Código</th>
                   <th className="py-2.5 px-3 font-semibold">Cliente & Evento</th>
-                  <th className="py-2.5 px-3 font-semibold">Período</th>
+                  <th className="py-2.5 px-3 font-semibold">Período / Prazo</th>
                   <th className="py-2.5 px-3 font-semibold">Situação</th>
                   <th className="py-2.5 px-3 font-semibold text-right">Total</th>
                   <th className="py-2.5 pl-3 font-semibold text-right">Ações</th>
@@ -278,10 +332,16 @@ export function CentralComercialPage() {
                         className={`inline-block rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
                           row.channel === 'QUOTE'
                             ? 'bg-pink-100 text-pink-700 dark:bg-pink-950 dark:text-pink-300'
-                            : 'bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300'
+                            : row.channel === 'CUSTOM_ORDER'
+                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                              : 'bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300'
                         }`}
                       >
-                        {row.channel === 'QUOTE' ? 'ORÇAMENTO' : 'LOCAÇÃO'}
+                        {row.channel === 'QUOTE'
+                          ? 'ORÇAMENTO'
+                          : row.channel === 'CUSTOM_ORDER'
+                            ? 'ENCOMENDA'
+                            : 'LOCAÇÃO'}
                       </span>
                       <p className="mt-0.5 font-mono font-bold text-slate-900 dark:text-white">
                         {row.code}
@@ -333,6 +393,15 @@ export function CentralComercialPage() {
                                 : 'Abrir / Converter'}
                             </button>
                           </>
+                        ) : row.customOrder ? (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCustomOrderId(row.customOrder!.id)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-amber-700 cursor-pointer"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Produção
+                          </button>
                         ) : (
                           <button
                             type="button"
@@ -377,6 +446,34 @@ export function CentralComercialPage() {
       <RentalOperationModal
         rentalId={selectedRentalId}
         onClose={() => setSelectedRentalId(null)}
+      />
+
+      <CustomOrderFormModal
+        open={newCustomOrderOpen}
+        editingOrder={editingCustomOrder}
+        onClose={() => {
+          setNewCustomOrderOpen(false);
+          setEditingCustomOrder(null);
+        }}
+        onSaved={(saved, createdNew) => {
+          void queryClient.invalidateQueries({queryKey: ['commercial-central']});
+          if (createdNew) {
+            setSelectedCustomOrderId(saved.id);
+          }
+        }}
+      />
+
+      <CustomOrderDetailModal
+        orderId={selectedCustomOrderId}
+        onClose={() => setSelectedCustomOrderId(null)}
+        onEdit={(ord) => {
+          setSelectedCustomOrderId(null);
+          setEditingCustomOrder(ord);
+          setNewCustomOrderOpen(true);
+        }}
+        onChanged={() => {
+          void queryClient.invalidateQueries({queryKey: ['commercial-central']});
+        }}
       />
     </div>
   );

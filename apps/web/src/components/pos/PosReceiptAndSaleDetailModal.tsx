@@ -11,12 +11,13 @@ import {
 import {
   Ban,
   FileDown,
+  FileText,
   MessageCircle,
   Printer,
   RefreshCcw,
   X,
 } from 'lucide-react';
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
 import {StatusBadge, useToast} from '../ui/index.js';
 import {apiFetch, ApiClientError, fetchAuthenticatedBlob} from '../../lib/api.js';
 import {PosManagerOverrideModal} from './PosManagerOverrideModal.js';
@@ -47,6 +48,12 @@ export function PosReceiptAndSaleDetailModal({
   const [refundMode, setRefundMode] = useState<'STORE_CREDIT' | 'CASH_REFUND'>('STORE_CREDIT');
   const [returnQtys, setReturnQtys] = useState<Record<string, number>>({});
   const [submitting, setSubmitting] = useState(false);
+  const [issuingFiscal, setIssuingFiscal] = useState(false);
+  const [localFiscalDocs, setLocalFiscalDocs] = useState<NonNullable<PosSaleRecord['fiscalDocuments']>>([]);
+
+  useEffect(() => {
+    setLocalFiscalDocs(sale?.fiscalDocuments ?? []);
+  }, [sale]);
 
   const escposQuery = useQuery({
     queryKey: ['pos-sale-escpos', sale?.id, paperWidth, kickDrawer],
@@ -67,6 +74,57 @@ export function PosReceiptAndSaleDetailModal({
   if (!sale) return null;
 
   const statusMeta = POS_SALE_STATUS_META[sale.status] ?? POS_SALE_STATUS_META.COMPLETED;
+  const activeFiscalDoc = localFiscalDocs.find((d) => d.status !== 'CANCELLED') ?? null;
+
+  const handleIssueNfce = async () => {
+    setIssuingFiscal(true);
+    try {
+      const res = await apiFetch<{
+        document: {
+          id: string;
+          code: string;
+          model: string;
+          environment: string;
+          status: string;
+          series: number;
+          documentNumber: number;
+          accessKey: string;
+          issuedAt: string;
+        };
+      }>('/api/v1/fiscal/documents', {
+        method: 'POST',
+        body: {
+          posSaleId: sale.id,
+          model: 'NFCE',
+        },
+      });
+      setLocalFiscalDocs((prev) => [res.document, ...prev]);
+      showToast({
+        tone: 'success',
+        title: `NFC-e ${res.document.code} emitida`,
+        description: `Nº ${res.document.documentNumber} · Série ${res.document.series}.`,
+      });
+      onUpdated();
+    } catch (err) {
+      showToast({
+        tone: 'error',
+        title: 'Erro ao emitir NFC-e',
+        description: err instanceof ApiClientError ? err.message : 'Erro desconhecido.',
+      });
+    } finally {
+      setIssuingFiscal(false);
+    }
+  };
+
+  const openDanfePdf = async (docId: string) => {
+    try {
+      const blob = await fetchAuthenticatedBlob(`/api/v1/fiscal/documents/${docId}/danfe.pdf`);
+      const url = URL.createObjectURL(blob);
+      window.open(url, '_blank', 'noopener,noreferrer');
+    } catch {
+      showToast({tone: 'error', title: 'Falha ao abrir DANFE Auxiliar.'});
+    }
+  };
 
   const openReceiptPdf = async (fmt: 'A4' | 'THERMAL_80MM') => {
     try {
@@ -321,17 +379,66 @@ export function PosReceiptAndSaleDetailModal({
                   </div>
                   <div className="mt-3 border-t border-slate-100 pt-2 text-xs dark:border-slate-800">
                     {sale.payments.map((p) => (
-                      <div key={p.id} className="flex justify-between text-slate-600 dark:text-slate-300">
+                      <div key={p.id} className="flex justify-between gap-2 text-slate-600 dark:text-slate-300">
                         <span>
                           {POS_PAYMENT_METHOD_OPTIONS.find((m) => m.code === p.paymentMethod)?.label ??
                             p.paymentMethod}
                           {p.installments > 1 ? ` (${p.installments}x)` : ''}
+                          {p.terminalName ? ` · ${p.terminalName}` : ''}
+                          {(p.feeCents ?? 0) > 0 ? ` · Taxa ${formatBRL(p.feeCents ?? 0)}` : ''}
                         </span>
                         <span className="font-mono tabular-nums">{formatBRL(p.amountCents)}</span>
                       </div>
                     ))}
                   </div>
                 </div>
+
+                {/* Documento Fiscal (NFC-e / DANFE Auxiliar) */}
+                {sale.status !== 'CANCELLED' && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-950">
+                    {activeFiscalDoc ? (
+                      <>
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-900 dark:text-white">
+                            {activeFiscalDoc.model} {activeFiscalDoc.code} · Nº{' '}
+                            {activeFiscalDoc.documentNumber} (Série {activeFiscalDoc.series})
+                          </p>
+                          <p className="truncate font-mono text-[11px] text-slate-500">
+                            Chave: {activeFiscalDoc.accessKey}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void openDanfePdf(activeFiscalDoc.id)}
+                          className="inline-flex min-h-[38px] whitespace-nowrap shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-xs font-bold text-white hover:bg-slate-800 dark:bg-violet-600 dark:hover:bg-violet-700 cursor-pointer"
+                        >
+                          <FileText className="h-3.5 w-3.5" />
+                          Baixar DANFE (PDF)
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <div>
+                          <p className="font-bold text-slate-900 dark:text-white">
+                            Documento Fiscal (NFC-e Offline)
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            Gera XML, Chave de Acesso e DANFE Auxiliar em PDF.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={issuingFiscal}
+                          onClick={() => void handleIssueNfce()}
+                          className="inline-flex min-h-[38px] whitespace-nowrap shrink-0 items-center gap-1.5 rounded-xl border border-violet-300 bg-violet-50 px-3.5 text-xs font-bold text-violet-700 hover:bg-violet-100 disabled:opacity-50 dark:border-violet-800 dark:bg-violet-950/60 dark:text-violet-300 cursor-pointer"
+                        >
+                          <FileText className="h-3.5 w-3.5" />
+                          {issuingFiscal ? 'Emitindo...' : 'Emitir NFC-e'}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <button

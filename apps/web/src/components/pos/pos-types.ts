@@ -106,8 +106,31 @@ export interface PosBootstrapPayload {
     legalName: string | null;
     cnpj: string | null;
     phone: string | null;
+    city?: string | null;
+    pixKeyType?: string | null;
+    pixKey?: string | null;
+    pixReceiverName?: string | null;
+    pixCity?: string | null;
     receiptFooterText: string | null;
   } | null;
+  terminals?: Array<{
+    id: string;
+    name: string;
+    provider: string;
+    debitFeeBps: number;
+    credit1xFeeBps: number;
+    creditInstallmentFeesBps: Record<string, number>;
+    anticipationFeeBps: number;
+    settlementDaysDebit: number;
+    settlementDaysCredit: number;
+    passFeeToCustomer: boolean;
+    isDefault: boolean;
+  }>;
+  fiscalConfig?: {
+    environment: string;
+    defaultModel: string;
+    autoOfferOnPos: boolean;
+  };
   pendingQuotes: Array<{
     id: string;
     code: string;
@@ -149,6 +172,21 @@ export interface PosBootstrapPayload {
       photoDataUrl: string | null;
     }>;
   }>;
+  pendingCustomOrders?: Array<{
+    id: string;
+    code: string;
+    orderType: string;
+    stage: string;
+    customerId: string;
+    customerName: string;
+    customerPhone: string | null;
+    title: string;
+    dueDate: string;
+    dueTime: string;
+    totalCents: number;
+    signalPaidCents: number;
+    remainingCents: number;
+  }>;
   catalog: {
     products: PosCatalogProduct[];
     rentalModels: PosCatalogRentalModel[];
@@ -189,6 +227,7 @@ export interface PosSaleRecord {
   sellerName: string | null;
   quoteId: string | null;
   rentalOrderId: string | null;
+  customOrderId?: string | null;
   contractId: string | null;
   financeEntryId: string | null;
   subtotalCents: number;
@@ -224,11 +263,27 @@ export interface PosSaleRecord {
     id: string;
     paymentMethod: PosPaymentMethodCode;
     providerCode: string;
+    terminalId?: string | null;
+    terminalName?: string | null;
+    cardBrand?: string | null;
+    authorizationCode?: string | null;
     amountCents: number;
     netAmountCents: number;
+    feeCents?: number;
     installments: number;
     changeCents: number;
     status: string;
+  }>;
+  fiscalDocuments?: Array<{
+    id: string;
+    code: string;
+    model: string;
+    environment: string;
+    status: string;
+    series: number;
+    documentNumber: number;
+    accessKey: string;
+    issuedAt: string;
   }>;
   rentalOrder?: {id: string; code: string; status: string; pickupDate: string; returnDate: string} | null;
   contract?: {id: string; code: string; status: string} | null;

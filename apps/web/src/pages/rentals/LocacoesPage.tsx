@@ -128,7 +128,7 @@ export function LocacoesPage() {
   const summary = summaryQuery.data;
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-4">
       <PageHeader
         kicker="Operação de Acervo"
         title="Locações, Devoluções e Manutenção"
@@ -140,7 +140,7 @@ export function LocacoesPage() {
                 <button
                   type="button"
                   onClick={() => setNewMaintOpen(true)}
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 text-xs font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300 cursor-pointer"
+                  className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 text-xs font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300 cursor-pointer"
                 >
                   <Wrench className="h-4 w-4" />
                   Abrir Manutenção / Limpeza
@@ -148,7 +148,7 @@ export function LocacoesPage() {
                 <button
                   type="button"
                   onClick={() => setNewRentalOpen(true)}
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-violet-600 px-4 text-sm font-semibold text-white hover:bg-violet-700 cursor-pointer"
+                  className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-violet-600 px-4 text-sm font-semibold text-white hover:bg-violet-700 cursor-pointer"
                 >
                   <Plus className="h-4 w-4" />
                   Nova Reserva / Locação
@@ -159,11 +159,11 @@ export function LocacoesPage() {
         }
       />
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
           label="Retiradas / Devoluções Hoje"
-          value={String(summary?.counts.todayPickupsReturns ?? 0)}
-          hint={`${summary?.todayPickups.length ?? 0} saídas · ${summary?.todayReturns.length ?? 0} retornos`}
+          value={String(summary?.counts?.todayPickupsReturns ?? 0)}
+          hint={`${summary?.todayPickups?.length ?? 0} saídas · ${summary?.todayReturns?.length ?? 0} retornos`}
           icon={CalendarCheck}
           tone="violet"
         />
@@ -273,10 +273,10 @@ export function LocacoesPage() {
               onAction={canOperate ? () => setNewRentalOpen(true) : undefined}
             />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800">
+            <div className="max-h-[58vh] overflow-auto">
+              <table className="w-full min-w-[820px] text-left text-xs">
+                <thead className="sticky top-0 z-10 bg-slate-50/95 backdrop-blur-xs dark:bg-slate-950/95">
+                  <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
                     <th className="py-2.5 pr-3 font-semibold">Locação</th>
                     <th className="py-2.5 px-3 font-semibold">Cliente & Tema</th>
                     <th className="py-2.5 px-3 font-semibold">Saída / Devolução</th>
@@ -292,6 +292,7 @@ export function LocacoesPage() {
                       label: r.status,
                       tone: 'neutral' as const,
                     };
+                    const allocs = r.allocations ?? [];
                     return (
                       <tr key={r.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-900/50">
                         <td className="py-3 pr-3 font-mono font-bold text-violet-700 dark:text-violet-300">
@@ -309,8 +310,8 @@ export function LocacoesPage() {
                         </td>
                         <td className="py-3 px-3">
                           <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
-                            {r.allocations.slice(0, 3).map((a) => a.unitAssetCode).join(', ')}
-                            {r.allocations.length > 3 ? ` +${r.allocations.length - 3}` : ''}
+                            {allocs.slice(0, 3).map((a) => a.unitAssetCode).join(', ')}
+                            {allocs.length > 3 ? ` +${allocs.length - 3}` : ''}
                           </span>
                         </td>
                         <td className="py-3 px-3">
@@ -325,7 +326,7 @@ export function LocacoesPage() {
                           </div>
                         </td>
                         <td className="py-3 px-3 text-right font-mono font-bold tabular-nums">
-                          {formatBRL(r.totalCents)}
+                          {formatBRL(r.totalCents ?? 0)}
                         </td>
                         <td className="py-3 pl-3 text-right">
                           <button
@@ -360,23 +361,26 @@ export function LocacoesPage() {
             />
           ) : (
             <div className="divide-y divide-slate-200 dark:divide-slate-800">
-              {maintQuery.data!.maintenanceOrders.map((m) => {
-                const stMeta = RENTAL_MAINTENANCE_STATUS_META[m.status];
+              {(maintQuery.data?.maintenanceOrders ?? []).map((m) => {
+                const stMeta = RENTAL_MAINTENANCE_STATUS_META[m.status] ?? {
+                  label: m.status,
+                  tone: 'neutral' as const,
+                };
                 return (
                   <div key={m.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="font-mono font-bold text-amber-700 dark:text-amber-300">{m.code}</span>
                         <span className="font-semibold text-slate-900 dark:text-white">
-                          {m.rentalUnit?.assetCode} — {m.rentalUnit?.rentalModel.name}
+                          {m.rentalUnit?.assetCode} — {m.rentalUnit?.rentalModel?.name ?? 'Peça'}
                         </span>
                         <StatusBadge tone={stMeta.tone} label={stMeta.label} />
                       </div>
                       <p className="mt-0.5 text-slate-600 dark:text-slate-300">
-                        {RENTAL_MAINTENANCE_KIND_LABELS[m.serviceKind]} · {m.description}
+                        {RENTAL_MAINTENANCE_KIND_LABELS[m.serviceKind] ?? m.serviceKind} · {m.description}
                       </p>
                       <p className="text-[11px] text-slate-400">
-                        Início: {m.startDate} {m.expectedEndDate ? `· Previsão: ${m.expectedEndDate}` : ''} · Custo: {formatBRL(m.costCents)}
+                        Início: {m.startDate} {m.expectedEndDate ? `· Previsão: ${m.expectedEndDate}` : ''} · Custo: {formatBRL(m.costCents ?? 0)}
                       </p>
                     </div>
                     {canOperate && (m.status === 'OPEN' || m.status === 'IN_PROGRESS') && (

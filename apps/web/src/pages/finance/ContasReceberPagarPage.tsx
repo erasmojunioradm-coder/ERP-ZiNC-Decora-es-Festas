@@ -158,9 +158,9 @@ export function ContasReceberPagarPage() {
           <span className="font-mono text-xs font-semibold tabular-nums text-slate-900 dark:text-white">
             {formatIsoDateBR(row.dueDate)}
           </span>
-          {row.lateCharges.overdueDays > 0 && (
+          {(row.lateCharges?.overdueDays ?? 0) > 0 && (
             <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
-              {row.lateCharges.overdueDays} dia(s) atraso
+              {row.lateCharges?.overdueDays ?? 0} dia(s) atraso
             </p>
           )}
         </div>
@@ -169,14 +169,14 @@ export function ContasReceberPagarPage() {
     {
       key: 'description',
       header: 'Descrição e Origem',
-      accessor: (row) => `${row.description} ${FINANCE_ORIGIN_LABELS[row.origin]}`,
+      accessor: (row) => `${row.description} ${FINANCE_ORIGIN_LABELS[row.origin] ?? row.origin}`,
       render: (row) => (
         <div className="max-w-xs space-y-0.5">
           <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
             {row.description}
           </p>
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            {FINANCE_ENTRY_KIND_LABELS[row.kind]} · {FINANCE_ORIGIN_LABELS[row.origin]}
+            {FINANCE_ENTRY_KIND_LABELS[row.kind] ?? row.kind} · {FINANCE_ORIGIN_LABELS[row.origin] ?? row.origin}
             {row.customer?.name ? ` · ${row.customer.name}` : ''}
             {row.supplier?.name ? ` · ${row.supplier.name}` : ''}
           </p>
@@ -187,7 +187,7 @@ export function ContasReceberPagarPage() {
       key: 'classification',
       header: 'Centro / Categoria',
       accessor: (row) =>
-        `${row.costCenter?.name ?? ''} ${row.category?.name ?? ''} ${FINANCE_PAYMENT_METHOD_LABELS[row.paymentMethod]}`,
+        `${row.costCenter?.name ?? ''} ${row.category?.name ?? ''} ${FINANCE_PAYMENT_METHOD_LABELS[row.paymentMethod] ?? row.paymentMethod}`,
       render: (row) => (
         <div className="text-xs">
           <p className="font-medium text-slate-800 dark:text-slate-200">
@@ -195,7 +195,7 @@ export function ContasReceberPagarPage() {
           </p>
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
             {row.category ? `${row.category.code} ${row.category.name}` : 'Sem categoria'} ·{' '}
-            {FINANCE_PAYMENT_METHOD_LABELS[row.paymentMethod]}
+            {FINANCE_PAYMENT_METHOD_LABELS[row.paymentMethod] ?? row.paymentMethod}
           </p>
         </div>
       ),
@@ -217,9 +217,9 @@ export function ContasReceberPagarPage() {
             {formatBRL(row.status === 'PAID' ? row.amountCents : row.remainingCents)}
           </span>
           {row.status !== 'PAID' &&
-            (row.lateCharges.lateFeeCents > 0 || row.lateCharges.interestCents > 0) && (
+            ((row.lateCharges?.lateFeeCents ?? 0) > 0 || (row.lateCharges?.interestCents ?? 0) > 0) && (
               <p className="font-mono text-[11px] text-rose-600 dark:text-rose-400">
-                c/ encargos: {formatBRL(row.lateCharges.totalDueCents)}
+                c/ encargos: {formatBRL(row.lateCharges?.totalDueCents ?? row.remainingCents)}
               </p>
             )}
           {row.status === 'PARTIAL' && (
@@ -233,9 +233,12 @@ export function ContasReceberPagarPage() {
     {
       key: 'status',
       header: 'Situação',
-      accessor: (row) => FINANCE_INSTALLMENT_STATUS_META[row.status].label,
+      accessor: (row) => FINANCE_INSTALLMENT_STATUS_META[row.status]?.label ?? row.status,
       render: (row) => {
-        const meta = FINANCE_INSTALLMENT_STATUS_META[row.status];
+        const meta = FINANCE_INSTALLMENT_STATUS_META[row.status] ?? {
+          label: row.status,
+          tone: 'neutral' as const,
+        };
         return <StatusBadge label={meta.label} tone={meta.tone} />;
       },
     },
@@ -270,7 +273,7 @@ export function ContasReceberPagarPage() {
   const metadata = metadataQuery.data;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeader
         kicker="Financeiro · ZiNC Decorações & Festas"
         title="Contas a Receber e Pagar"

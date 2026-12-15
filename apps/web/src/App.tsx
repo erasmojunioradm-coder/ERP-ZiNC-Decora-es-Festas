@@ -97,15 +97,17 @@ function AppRoutes() {
 
   if (location.pathname.startsWith('/assinar-contrato/')) {
     return (
-      <Routes>
-        <Route path="/assinar-contrato/:token" element={<PublicContractSignPage />} />
-      </Routes>
+      <div className="h-full w-full overflow-y-auto overflow-x-hidden">
+        <Routes>
+          <Route path="/assinar-contrato/:token" element={<PublicContractSignPage />} />
+        </Routes>
+      </div>
     );
   }
 
   if (isLoading) {
     return (
-      <div className="flex min-h-screen w-full items-center justify-center bg-[var(--zinc-canvas)] p-6 text-[var(--zinc-text)]">
+      <div className="flex h-full w-full items-center justify-center overflow-y-auto overflow-x-hidden bg-[var(--zinc-canvas)] p-6 text-[var(--zinc-text)]">
         <div className="flex flex-col items-center gap-3 text-center">
           <div
             className="flex h-12 w-12 items-center justify-center rounded-2xl text-lg font-bold text-white shadow-md"
@@ -122,15 +124,27 @@ function AppRoutes() {
   }
 
   if (needsSetup) {
-    return <FirstSetupWizardPage />;
+    return (
+      <div className="h-full w-full overflow-y-auto overflow-x-hidden">
+        <FirstSetupWizardPage />
+      </div>
+    );
   }
 
   if (!user) {
-    return <LoginPage />;
+    return (
+      <div className="h-full w-full overflow-y-auto overflow-x-hidden">
+        <LoginPage />
+      </div>
+    );
   }
 
   if (user.mustChangePassword) {
-    return <MandatoryPasswordChangePage />;
+    return (
+      <div className="h-full w-full overflow-y-auto overflow-x-hidden">
+        <MandatoryPasswordChangePage />
+      </div>
+    );
   }
 
   const entryRoutes = new Set(MENU_REGISTRY.map((entry) => entry.route));

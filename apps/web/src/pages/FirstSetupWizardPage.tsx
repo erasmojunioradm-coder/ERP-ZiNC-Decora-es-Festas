@@ -181,7 +181,7 @@ export function FirstSetupWizardPage() {
   };
 
   return (
-    <div className="min-h-screen w-full overflow-x-hidden bg-[var(--zinc-canvas)] px-5 py-8 text-[var(--zinc-text)]">
+    <div className="min-h-full w-full overflow-x-hidden bg-[var(--zinc-canvas)] px-5 py-6 text-[var(--zinc-text)]">
       <div className="w-full space-y-6">
         {/* Cabeçalho de boas-vindas */}
         <header className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900">
