@@ -8,9 +8,16 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: read
+
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+
   build-installers:
     name: Build (${{ matrix.os }})
+    needs: verify
     strategy:
       fail-fast: false
       matrix:
@@ -28,16 +35,15 @@ jobs:
 
       - name: Configurar pnpm
         uses: pnpm/action-setup@v4
-        with:
-          version: 10
 
       - name: Configurar Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: 'pnpm'
 
-      - name: Instalar dependências
-        run: pnpm install --no-frozen-lockfile
+      - name: Instalar dependências (lockfile congelado)
+        run: pnpm install --frozen-lockfile
 
       - name: Gerar Prisma Client (Windows e Debian)
         run: pnpm --filter @zinc/server prisma:generate
@@ -47,14 +53,19 @@ jobs:
           pnpm --filter @zinc/web build
           pnpm --filter @zinc/server build
 
+      - name: Preparar recursos desktop e rodar smoke test do pacote
+        run: |
+          pnpm --filter @zinc/desktop build
+          node apps/desktop/scripts/smoke-packaged-server.mjs
+
       - name: Gerar instalador (${{ matrix.platform }})
         run: ${{ matrix.script }}
 
       - name: Verificar motor Prisma fora do asar
         shell: bash
         run: |
-          ls -la apps/desktop/resources/server/node_modules/.prisma/client || true
-          ls -la apps/desktop/release || true
+          ls -la apps/desktop/resources/server/node_modules/.prisma/client
+          ls -la apps/desktop/release
 
       - name: Publicar instaladores nos Artifacts
         uses: actions/upload-artifact@v4

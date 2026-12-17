@@ -146,6 +146,29 @@
       .err {
         color: #be123c;
       }
+      .warn-box {
+        margin-top: 12px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid #fcd34d;
+        background: #fffbeb;
+        color: #92400e;
+        font-size: 12px;
+        line-height: 1.45;
+      }
+      .checkbox-row {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        margin-top: 12px;
+        font-size: 13px;
+        color: var(--text);
+        cursor: pointer;
+      }
+      .checkbox-row input {
+        width: auto;
+        margin-top: 2px;
+      }
     </style>
   </head>
   <body>
@@ -169,6 +192,18 @@
               exclusivo da ZiNC Decorações &amp; Festas, inicia o servidor local na porta 4320 e
               permite que os outros caixas da rede conectem nele.
             </p>
+            <div class="warn-box">
+              <strong>Aviso de rede:</strong> a conexão entre computadores pela rede local usa HTTP
+              sem criptografia (senhas, PIN e cookies trafegam em claro pela rede). Utilize apenas
+              em rede confiável da loja ou através de uma VPN.
+            </div>
+            <label class="checkbox-row" for="server-local-only">
+              <input id="server-local-only" type="checkbox" />
+              <span>
+                Usar apenas neste computador (caixa único em <code>127.0.0.1</code> — bloqueia acesso
+                de outros computadores na rede)
+              </span>
+            </label>
           </div>
           <div>
             <div id="server-feedback" class="feedback"></div>
@@ -194,6 +229,11 @@
                 value="127.0.0.1:4320"
               />
             </div>
+            <div id="client-http-warning" class="warn-box" style="display: none">
+              <strong>Atenção: conexão sem criptografia (HTTP).</strong> O endereço informado aponta
+              para fora deste computador usando <code>http://</code>. Use somente na rede local
+              confiável da loja ou sobre VPN segura.
+            </div>
           </div>
           <div>
             <div id="client-feedback" class="feedback"></div>
@@ -212,15 +252,41 @@
       const serverFeedback = document.getElementById('server-feedback');
       const clientFeedback = document.getElementById('client-feedback');
       const addressInput = document.getElementById('server-address');
+      const serverLocalOnlyInput = document.getElementById('server-local-only');
+      const clientHttpWarning = document.getElementById('client-http-warning');
       const btnServer = document.getElementById('btn-server');
       const btnTest = document.getElementById('btn-test');
       const btnClient = document.getElementById('btn-client');
+
+      function updateClientHttpWarning() {
+        const raw = (addressInput.value || '').trim();
+        if (!raw) {
+          clientHttpWarning.style.display = 'none';
+          return;
+        }
+        const candidate = /^https?:\/\//i.test(raw) ? raw : 'http://' + raw;
+        try {
+          const parsed = new URL(candidate);
+          const host = (parsed.hostname || '').toLowerCase();
+          const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+          clientHttpWarning.style.display =
+            parsed.protocol === 'http:' && !isLoopback ? 'block' : 'none';
+        } catch {
+          clientHttpWarning.style.display = 'none';
+        }
+      }
+
+      addressInput.addEventListener('input', updateClientHttpWarning);
 
       if (window.zincDesktop) {
         window.zincDesktop.getConfig().then((cfg) => {
           if (cfg && cfg.serverAddress) {
             addressInput.value = cfg.serverAddress;
           }
+          if (cfg && typeof cfg.localOnly === 'boolean') {
+            serverLocalOnlyInput.checked = cfg.localOnly;
+          }
+          updateClientHttpWarning();
         });
       }
 
@@ -228,7 +294,9 @@
         btnServer.disabled = true;
         serverFeedback.className = 'feedback';
         serverFeedback.textContent = 'Iniciando servidor local e preparando banco SQLite...';
-        const res = await window.zincDesktop.setServerMode();
+        const res = await window.zincDesktop.setServerMode({
+          localOnly: Boolean(serverLocalOnlyInput.checked),
+        });
         if (!res.ok) {
           btnServer.disabled = false;
           serverFeedback.className = 'feedback err';

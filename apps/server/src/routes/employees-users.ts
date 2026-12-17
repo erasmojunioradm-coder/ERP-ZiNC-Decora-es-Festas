@@ -14,6 +14,7 @@ import {
   computeEffectivePermissions,
   requireAuth,
   requirePermission,
+  type AuthenticatedActor,
 } from '../security/auth-middleware.js';
 import {
   generateReadableResetCode,
@@ -62,7 +63,7 @@ const createUserSchema = z.object({
   pin: z
     .string()
     .trim()
-    .regex(/^\d{4,6}$/, 'O PIN do PDV deve ter entre 4 e 6 dígitos numéricos.')
+    .regex(/^\d{6,8}$/, 'O PIN do PDV deve ter entre 6 e 8 dígitos numéricos.')
     .optional()
     .or(z.literal('')),
 });
@@ -96,6 +97,123 @@ const adminResetPasswordSchema = z.discriminatedUnion('mode', [
     provisionalPassword: z.string().min(8, 'A senha provisória deve ter no mínimo 8 caracteres.'),
   }),
 ]);
+
+type RoleWithPermissions = {
+  id: string;
+  code: string;
+  name: string;
+  isAdminAreaAllowed: boolean;
+  active: boolean;
+  permissions: Array<{permissionKey: string}>;
+};
+
+type TargetUserWithAccess = {
+  id: string;
+  isOwner: boolean;
+  role: {
+    code: string;
+    isAdminAreaAllowed: boolean;
+    permissions: Array<{permissionKey: string}>;
+  };
+  permissionOverrides: Array<{permissionKey: string; granted: boolean}>;
+};
+
+function assertActorCanAssignRole(actor: AuthenticatedActor, role: RoleWithPermissions): void {
+  if (actor.isOwner) return;
+
+  if (role.code === 'DONO') {
+    throw new AppError({
+      code: ErrorCode.FORBIDDEN,
+      message: 'Somente o Dono pode atribuir o perfil Dono a outra conta.',
+      statusCode: 403,
+    });
+  }
+
+  if (role.isAdminAreaAllowed && !actor.isAdminAreaAllowed) {
+    throw new AppError({
+      code: ErrorCode.FORBIDDEN,
+      message: 'Você não pode atribuir um perfil com acesso à área administrativa.',
+      statusCode: 403,
+    });
+  }
+
+  for (const rp of role.permissions) {
+    if (rp.permissionKey === 'admin:company_sensitive' || !actor.permissionSet.has(rp.permissionKey)) {
+      throw new AppError({
+        code: ErrorCode.FORBIDDEN,
+        message: `Você não pode atribuir um perfil com a permissão "${rp.permissionKey}" sem possuí-la.`,
+        statusCode: 403,
+      });
+    }
+  }
+}
+
+function assertActorCanManageUser(actor: AuthenticatedActor, target: TargetUserWithAccess): void {
+  if (actor.isOwner) return;
+
+  if (target.isOwner || target.role.code === 'DONO') {
+    throw new AppError({
+      code: ErrorCode.FORBIDDEN,
+      message: 'Somente o Dono pode gerenciar a conta de Dono.',
+      statusCode: 403,
+    });
+  }
+
+  if (target.role.isAdminAreaAllowed && !actor.isAdminAreaAllowed) {
+    throw new AppError({
+      code: ErrorCode.FORBIDDEN,
+      message: 'Você não pode gerenciar uma conta com acesso à área administrativa.',
+      statusCode: 403,
+    });
+  }
+
+  const targetEffectivePermissions = computeEffectivePermissions({
+    isOwner: target.isOwner,
+    rolePermissionKeys: target.role.permissions.map((p) => p.permissionKey),
+    overrides: target.permissionOverrides,
+  });
+
+  for (const key of targetEffectivePermissions) {
+    if (key === 'admin:company_sensitive' || !actor.permissionSet.has(key)) {
+      throw new AppError({
+        code: ErrorCode.FORBIDDEN,
+        message: `Você não pode gerenciar um usuário que possui a permissão "${key}" além do seu acesso.`,
+        statusCode: 403,
+      });
+    }
+  }
+}
+
+function serializePublicUser(u: {
+  id: string;
+  employeeId: string | null;
+  roleId: string;
+  name: string;
+  email: string;
+  cpf: string | null;
+  phone: string | null;
+  isOwner: boolean;
+  mustChangePassword: boolean;
+  pinHash: string | null;
+  active: boolean;
+  role: {code: string; name: string};
+}) {
+  return {
+    id: u.id,
+    employeeId: u.employeeId,
+    roleId: u.roleId,
+    roleCode: u.role.code,
+    roleName: u.role.name,
+    name: u.name,
+    email: u.email,
+    cpf: u.cpf,
+    phone: u.phone,
+    isOwner: u.isOwner,
+    mustChangePassword: u.mustChangePassword,
+    hasPin: Boolean(u.pinHash),
+    active: u.active,
+  };
+}
 
 export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: PrismaClient): void {
   // ---- FUNCIONÁRIOS (separados de contas de acesso) ----
@@ -424,7 +542,10 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
         });
       }
 
-      const role = await prisma.role.findUnique({where: {id: data.roleId}});
+      const role = await prisma.role.findUnique({
+        where: {id: data.roleId},
+        include: {permissions: true},
+      });
       if (!role || !role.active) {
         throw new AppError({
           code: ErrorCode.VALIDATION_ERROR,
@@ -433,13 +554,7 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
       }
 
       const actor = request.authUser!;
-      if (role.code === 'DONO' && !actor.isOwner) {
-        throw new AppError({
-          code: ErrorCode.FORBIDDEN,
-          message: 'Somente o Dono pode atribuir o perfil Dono a outra conta.',
-          statusCode: 403,
-        });
-      }
+      assertActorCanAssignRole(actor, role);
 
       if (data.employeeId) {
         const emp = await prisma.employee.findUnique({
@@ -501,21 +616,7 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
       });
 
       return reply.status(201).send({
-        user: {
-          id: created.id,
-          employeeId: created.employeeId,
-          roleId: created.roleId,
-          roleCode: created.role.code,
-          roleName: created.role.name,
-          name: created.name,
-          email: created.email,
-          cpf: created.cpf,
-          phone: created.phone,
-          isOwner: created.isOwner,
-          mustChangePassword: created.mustChangePassword,
-          hasPin: Boolean(created.pinHash),
-          active: created.active,
-        },
+        user: serializePublicUser(created),
       });
     },
   );
@@ -533,19 +634,19 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
         });
       }
 
-      const target = await prisma.user.findUnique({where: {id}, include: {role: true}});
+      const target = await prisma.user.findUnique({
+        where: {id},
+        include: {
+          role: {include: {permissions: true}},
+          permissionOverrides: true,
+        },
+      });
       if (!target) {
         throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Usuário não encontrado.'});
       }
 
       const actor = request.authUser!;
-      if (target.isOwner && !actor.isOwner) {
-        throw new AppError({
-          code: ErrorCode.FORBIDDEN,
-          message: 'Somente o Dono pode alterar a própria conta de Dono.',
-          statusCode: 403,
-        });
-      }
+      assertActorCanManageUser(actor, target);
 
       const data = parsed.data;
       if (target.isOwner && !data.active) {
@@ -569,7 +670,10 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
         normalizedCpf = formatCpfOrCnpj(stripDocument(data.cpf));
       }
 
-      const role = await prisma.role.findUnique({where: {id: data.roleId}});
+      const role = await prisma.role.findUnique({
+        where: {id: data.roleId},
+        include: {permissions: true},
+      });
       if (!role || !role.active) {
         throw new AppError({
           code: ErrorCode.VALIDATION_ERROR,
@@ -577,13 +681,7 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
         });
       }
 
-      if (role.code === 'DONO' && !actor.isOwner) {
-        throw new AppError({
-          code: ErrorCode.FORBIDDEN,
-          message: 'Somente o Dono pode atribuir o perfil Dono.',
-          statusCode: 403,
-        });
-      }
+      assertActorCanAssignRole(actor, role);
 
       if (!actor.isOwner && target.id === actor.userId) {
         if (role.id !== target.roleId || !data.active) {
@@ -669,7 +767,7 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
         requestId: request.id,
       });
 
-      return reply.status(200).send({user: updated});
+      return reply.status(200).send({user: serializePublicUser(updated)});
     },
   );
 
@@ -688,7 +786,10 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
 
       const target = await prisma.user.findUnique({
         where: {id},
-        include: {role: true, permissionOverrides: true},
+        include: {
+          role: {include: {permissions: true}},
+          permissionOverrides: true,
+        },
       });
       if (!target) {
         throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Usuário não encontrado.'});
@@ -711,6 +812,8 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
       }
 
       const actor = request.authUser!;
+      assertActorCanManageUser(actor, target);
+
       if (!actor.isOwner) {
         if (target.id === actor.userId) {
           throw new AppError({
@@ -776,19 +879,19 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
         });
       }
 
-      const target = await prisma.user.findUnique({where: {id}, include: {role: true}});
+      const target = await prisma.user.findUnique({
+        where: {id},
+        include: {
+          role: {include: {permissions: true}},
+          permissionOverrides: true,
+        },
+      });
       if (!target) {
         throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Usuário não encontrado.'});
       }
 
       const actor = request.authUser!;
-      if (target.isOwner && !actor.isOwner) {
-        throw new AppError({
-          code: ErrorCode.FORBIDDEN,
-          message: 'Somente o Dono pode redefinir a senha de outra conta Dono.',
-          statusCode: 403,
-        });
-      }
+      assertActorCanManageUser(actor, target);
 
       const now = new Date();
       if (parsed.data.mode === 'token') {
@@ -842,6 +945,8 @@ export function registerEmployeeAndUserRoutes(app: FastifyInstance, prisma: Pris
             mustChangePassword: true,
             failedLoginCount: 0,
             lockedUntil: null,
+            pinFailedCount: 0,
+            pinLockedUntil: null,
           },
         }),
         prisma.session.updateMany({

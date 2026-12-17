@@ -29,7 +29,9 @@ import {
   POS_CART_ITEM_TYPE_META,
   POS_SALE_KIND_LABELS,
   RENTAL_DELIVERY_MODE_LABELS,
+  sanitizeFilenameForHeader,
   shiftIsoDateDays,
+  SYSTEM_CONSTANTS,
   todayIsoDateSP,
   type PaymentTerminalProvider,
   type PosCartItemType,
@@ -41,6 +43,8 @@ import {z} from 'zod';
 import {writeAuditLog} from '../security/audit.js';
 import {computeEffectivePermissions, type AuthenticatedActor} from '../security/auth-middleware.js';
 import {verifySecret} from '../security/crypto.js';
+import {computeProgressiveLockMinutes, MemoryRateLimiter} from '../security/rate-limit.js';
+import {runSerializedWriteTx} from '../security/tx-lock.js';
 import {allocateNextSequenceCode, requireAnyPermission} from './catalog-helpers.js';
 import {checkAvailabilityAndResolveUnits} from './rental-availability.js';
 
@@ -75,7 +79,7 @@ const posPaymentMethodSchema = z.enum([
 ]);
 
 const supervisorAuthSchema = z.object({
-  email: z.string().trim().optional().nullable(),
+  email: z.string().trim().email('Informe o e-mail do supervisor.').toLowerCase(),
   credential: z.string().trim().min(4, 'Informe o PIN ou senha do supervisor.').max(120),
 });
 
@@ -113,6 +117,7 @@ const posSaleItemInputSchema = z.object({
 });
 
 const createPosSaleSchema = z.object({
+  clientRequestId: z.string().trim().min(8).max(120).optional().nullable(),
   sessionId: z.string().trim().optional().nullable(),
   customerId: z.string().trim().optional().nullable(),
   customerName: z.string().trim().max(140).optional().nullable(),
@@ -132,7 +137,10 @@ const createPosSaleSchema = z.object({
   firstDueDate: isoDateSchema.optional(),
   notes: z.string().trim().max(1000).optional().nullable(),
   supervisorAuth: supervisorAuthSchema.optional().nullable(),
-  items: z.array(posSaleItemInputSchema).min(1, 'Adicione ao menos um item ao carrinho.'),
+  items: z
+    .array(posSaleItemInputSchema)
+    .min(1, 'Adicione ao menos um item ao carrinho.')
+    .max(SYSTEM_CONSTANTS.MAX_ITEMS_ARRAY),
   tenders: z
     .array(
       z.object({
@@ -144,8 +152,38 @@ const createPosSaleSchema = z.object({
         authorizationCode: z.string().trim().max(40).optional().nullable(),
       }),
     )
+    .max(30)
     .default([]),
 });
+
+function runSerializableSqliteTx<T>(
+  prisma: PrismaClient,
+  fn: (tx: Prisma.TransactionClient) => Promise<T>,
+): Promise<T> {
+  return runSerializedWriteTx(prisma, fn);
+}
+
+const suspendedCartItemSchema = z
+  .object({
+    localId: z.string().trim().max(120).optional(),
+    itemType: z.enum(['PRODUCT', 'RENTAL_MODEL', 'KIT', 'SERVICE', 'CUSTOM_VALUE']),
+    productId: z.string().trim().max(80).optional().nullable(),
+    productVariantId: z.string().trim().max(80).optional().nullable(),
+    rentalModelId: z.string().trim().max(80).optional().nullable(),
+    kitId: z.string().trim().max(80).optional().nullable(),
+    serviceId: z.string().trim().max(80).optional().nullable(),
+    code: z.string().trim().max(80).optional(),
+    name: z.string().trim().max(180).optional(),
+    variantLabel: z.string().trim().max(140).optional().nullable(),
+    quantity: z.number().int().min(1).max(SYSTEM_CONSTANTS.MAX_QTY).default(1),
+    unitPriceCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional(),
+    discountCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional(),
+    depositUnitCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional(),
+    photoDataUrl: z.string().max(SYSTEM_CONSTANTS.MAX_UPLOAD_BASE64_LENGTH).optional().nullable(),
+    isRental: z.boolean().optional(),
+    notes: z.string().trim().max(300).optional().nullable(),
+  })
+  .strip();
 
 const suspendCartSchema = z.object({
   label: z.string().trim().min(1).max(120),
@@ -157,7 +195,10 @@ const suspendCartSchema = z.object({
   returnDate: z.string().trim().optional().nullable(),
   returnTime: z.string().trim().optional().nullable(),
   globalDiscountCents: z.number().int().min(0).max(100_000_000).default(0),
-  items: z.array(z.unknown()).min(1, 'Carrinho vazio não pode ser suspenso.'),
+  items: z
+    .array(suspendedCartItemSchema)
+    .min(1, 'Carrinho vazio não pode ser suspenso.')
+    .max(SYSTEM_CONSTANTS.MAX_ITEMS_ARRAY),
   notes: z.string().trim().max(500).optional().nullable(),
 });
 
@@ -178,7 +219,8 @@ const returnSaleItemsSchema = z.object({
         quantity: z.number().int().min(1).max(500),
       }),
     )
-    .min(1, 'Selecione ao menos um item para devolução.'),
+    .min(1, 'Selecione ao menos um item para devolução.')
+    .max(SYSTEM_CONSTANTS.MAX_ITEMS_ARRAY),
 });
 
 const qrReturnSchema = z.object({
@@ -194,6 +236,7 @@ const qrReturnSchema = z.object({
 });
 
 const settleCustomOrderPosSchema = z.object({
+  clientRequestId: z.string().trim().min(8).max(120).optional().nullable(),
   customOrderId: z.string().trim().min(1, 'Selecione a encomenda para recebimento.'),
   sessionId: z.string().trim().optional().nullable(),
   notes: z.string().trim().max(400).optional().nullable(),
@@ -212,18 +255,65 @@ const settleCustomOrderPosSchema = z.object({
         installments: z.number().int().min(1).max(12).default(1),
       }),
     )
-    .min(1, 'Informe ao menos uma forma de recebimento.'),
+    .min(1, 'Informe ao menos uma forma de recebimento.')
+    .max(30),
 });
+
+interface SupervisorVerifyContext {
+  sessionId?: string;
+  ip?: string;
+  sessionLimiter?: MemoryRateLimiter;
+  ipLimiter?: MemoryRateLimiter;
+}
 
 async function verifySupervisorCredential(
   prisma: PrismaClient,
   authInput: {email?: string | null; credential: string},
   requiredPermissions: string[],
+  context?: SupervisorVerifyContext,
 ): Promise<{id: string; name: string; roleName: string; permissions: string[]} | null> {
-  const users = await prisma.user.findMany({
+  if (context?.sessionLimiter && context.sessionId) {
+    const d = context.sessionLimiter.consume(context.sessionId);
+    if (!d.allowed) {
+      throw new AppError({
+        code: ErrorCode.RATE_LIMITED,
+        statusCode: 429,
+        message: `Muitas tentativas de autorização gerencial nesta sessão. Aguarde ${d.retryAfterSeconds}s.`,
+      });
+    }
+  }
+  if (context?.ipLimiter && context.ip) {
+    const d = context.ipLimiter.consume(context.ip);
+    if (!d.allowed) {
+      throw new AppError({
+        code: ErrorCode.RATE_LIMITED,
+        statusCode: 429,
+        message: `Muitas tentativas de autorização gerencial a partir deste endereço. Aguarde ${d.retryAfterSeconds}s.`,
+      });
+    }
+  }
+
+  const normalizedEmail = authInput.email?.trim().toLowerCase() || null;
+  if (!normalizedEmail) {
+    return null;
+  }
+  const trimmedCred = authInput.credential.trim();
+  const isPinLike = /^\d{4,8}$/.test(trimmedCred);
+  const now = new Date();
+
+  const settingsRows = await prisma.setting.findMany({
+    where: {key: {in: ['auth.maxFailedAttempts', 'auth.lockoutMinutes']}},
+  });
+  const settingsMap = new Map(settingsRows.map((s) => [s.key, s.value]));
+  const maxAttemptsRaw = Number(settingsMap.get('auth.maxFailedAttempts'));
+  const maxAttempts = Number.isFinite(maxAttemptsRaw) && maxAttemptsRaw > 0 ? Math.floor(maxAttemptsRaw) : 5;
+  const lockoutMinRaw = Number(settingsMap.get('auth.lockoutMinutes'));
+  const lockoutMinutes = Number.isFinite(lockoutMinRaw) && lockoutMinRaw > 0 ? Math.floor(lockoutMinRaw) : 15;
+
+  const target = await prisma.user.findFirst({
     where: {
       active: true,
-      ...(authInput.email ? {email: authInput.email.trim().toLowerCase()} : {}),
+      email: normalizedEmail,
     },
     include: {
       role: {include: {permissions: true}},
@@ -231,33 +321,110 @@ async function verifySupervisorCredential(
     },
   });
 
-  const isPinLike = /^\d{4,6}$/.test(authInput.credential.trim());
-  for (const user of users) {
-    if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) continue;
-    const perms = computeEffectivePermissions({
-      isOwner: user.isOwner,
-      rolePermissionKeys: user.role.permissions.map((p) => p.permissionKey),
-      overrides: user.permissionOverrides,
-    });
-    const permSet = new Set(perms);
-    const hasRequired =
-      user.isOwner || requiredPermissions.some((p) => permSet.has(p));
-    if (!hasRequired) continue;
+  if (!target || !target.role.active) {
+    return null;
+  }
 
-    let ok = false;
-    if (isPinLike && user.pinHash) {
-      ok = await verifySecret(user.pinHash, authInput.credential.trim());
+  const perms = computeEffectivePermissions({
+    isOwner: target.isOwner,
+    rolePermissionKeys: target.role.permissions.map((p) => p.permissionKey),
+    overrides: target.permissionOverrides,
+  });
+  const permSet = new Set(perms);
+  const hasRequired = target.isOwner || requiredPermissions.some((p) => permSet.has(p));
+  if (!hasRequired) return null;
+
+  if (isPinLike) {
+    if (target.pinLockedUntil && target.pinLockedUntil > now) {
+      throw new AppError({
+        code: ErrorCode.ACCOUNT_LOCKED,
+        statusCode: 423,
+        message: 'PIN do supervisor temporariamente bloqueado. Use senha ou aguarde.',
+      });
     }
-    if (!ok) {
-      ok = await verifySecret(user.passwordHash, authInput.credential);
+  } else if (target.lockedUntil && target.lockedUntil > now) {
+    throw new AppError({
+      code: ErrorCode.ACCOUNT_LOCKED,
+      statusCode: 423,
+      message: 'Conta do supervisor temporariamente bloqueada.',
+    });
+  }
+
+  let ok = false;
+  let matchedViaPin = false;
+  if (isPinLike && target.pinHash) {
+    ok = await verifySecret(target.pinHash, trimmedCred);
+    if (ok) matchedViaPin = true;
+  }
+  if (!ok) {
+    ok = await verifySecret(target.passwordHash, authInput.credential);
+  }
+
+  if (ok) {
+    if (matchedViaPin && (target.pinFailedCount > 0 || target.pinLockedUntil)) {
+      await prisma.user.update({
+        where: {id: target.id},
+        data: {pinFailedCount: 0, pinLockedUntil: null},
+      });
+    } else if (!matchedViaPin && (target.failedLoginCount > 0 || target.lockedUntil)) {
+      await prisma.user.update({
+        where: {id: target.id},
+        data: {failedLoginCount: 0, lockedUntil: null},
+      });
     }
-    if (ok) {
-      return {
-        id: user.id,
-        name: user.name,
-        roleName: user.role.name,
-        permissions: perms,
-      };
+    return {
+      id: target.id,
+      name: target.name,
+      roleName: target.role.name,
+      permissions: perms,
+    };
+  }
+
+  if (isPinLike && target.pinHash) {
+    const inc = await prisma.user.update({
+      where: {id: target.id},
+      data: {pinFailedCount: {increment: 1}},
+      select: {pinFailedCount: true},
+    });
+    if (inc.pinFailedCount >= maxAttempts) {
+      const lockMinutes = computeProgressiveLockMinutes(
+        inc.pinFailedCount,
+        maxAttempts,
+        lockoutMinutes,
+      );
+      const pinLockedUntil = new Date(Date.now() + lockMinutes * 60 * 1000);
+      await prisma.user.updateMany({
+        where: {id: target.id, pinFailedCount: inc.pinFailedCount},
+        data: {pinLockedUntil},
+      });
+      throw new AppError({
+        code: ErrorCode.ACCOUNT_LOCKED,
+        statusCode: 423,
+        message: `PIN do supervisor bloqueado por ${lockMinutes} minuto(s) após várias tentativas incorretas.`,
+      });
+    }
+  } else {
+    const inc = await prisma.user.update({
+      where: {id: target.id},
+      data: {failedLoginCount: {increment: 1}},
+      select: {failedLoginCount: true},
+    });
+    if (inc.failedLoginCount >= maxAttempts) {
+      const lockMinutes = computeProgressiveLockMinutes(
+        inc.failedLoginCount,
+        maxAttempts,
+        lockoutMinutes,
+      );
+      const lockedUntil = new Date(Date.now() + lockMinutes * 60 * 1000);
+      await prisma.user.updateMany({
+        where: {id: target.id, failedLoginCount: inc.failedLoginCount},
+        data: {lockedUntil},
+      });
+      throw new AppError({
+        code: ErrorCode.ACCOUNT_LOCKED,
+        statusCode: 423,
+        message: `Conta do supervisor bloqueada por ${lockMinutes} minuto(s) após várias tentativas incorretas.`,
+      });
     }
   }
   return null;
@@ -440,6 +607,23 @@ function buildPosReceiptInputFromSale(params: {
 export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): void {
   const canOperatePos = requireAnyPermission(prisma, ['pos:operate']);
   const canViewPos = requireAnyPermission(prisma, ['pos:operate', 'sales:view']);
+
+  const supervisorSessionLimiter = new MemoryRateLimiter({
+    maxAttempts: 10,
+    windowMs: 15 * 60 * 1000,
+    maxEntries: 5000,
+  });
+  const supervisorIpLimiter = new MemoryRateLimiter({
+    maxAttempts: 20,
+    windowMs: 15 * 60 * 1000,
+    maxEntries: 5000,
+  });
+  supervisorSessionLimiter.startCleanupInterval(5 * 60 * 1000);
+  supervisorIpLimiter.startCleanupInterval(5 * 60 * 1000);
+  app.addHook('onClose', async () => {
+    supervisorSessionLimiter.stopCleanupInterval();
+    supervisorIpLimiter.stopCleanupInterval();
+  });
 
   // Bootstrap rapido do PDV (sessao aberta, caixas financeiros, categorias, itens populares e orcamentos aprovados)
   app.get('/api/v1/pos/bootstrap', {preHandler: canViewPos}, async (_request, reply) => {
@@ -980,8 +1164,11 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
   });
 
   // Verificacao de autorizacao de supervisor (PIN ou senha) para desconto ou cancelamento
+  const verifySupervisorSchema = supervisorAuthSchema.extend({
+    action: z.enum(['DISCOUNT', 'CANCEL', 'CUSTOM_VALUE']).optional(),
+  });
   app.post('/api/v1/pos/verify-supervisor', {preHandler: canOperatePos}, async (request, reply) => {
-    const parsed = supervisorAuthSchema.safeParse(request.body);
+    const parsed = verifySupervisorSchema.safeParse(request.body);
     if (!parsed.success) {
       throw new AppError({
         code: ErrorCode.VALIDATION_ERROR,
@@ -989,14 +1176,18 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
       });
     }
 
-    const body = request.body as {action?: 'DISCOUNT' | 'CANCEL' | 'CUSTOM_VALUE'};
     const requiredPerms =
-      body.action === 'CANCEL'
+      parsed.data.action === 'CANCEL'
         ? ['pos:cancel', 'approvals:manage']
         : ['pos:discount', 'approvals:manage'];
 
-    const supervisor = await verifySupervisorCredential(prisma, parsed.data, requiredPerms);
     const actor = request.authUser!;
+    const supervisor = await verifySupervisorCredential(prisma, parsed.data, requiredPerms, {
+      sessionId: actor.sessionId,
+      ip: request.ip,
+      sessionLimiter: supervisorSessionLimiter,
+      ipLimiter: supervisorIpLimiter,
+    });
 
     if (!supervisor) {
       await writeAuditLog(prisma, {
@@ -1021,7 +1212,7 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
       actorRole: supervisor.roleName,
       action: 'POS_SUPERVISOR_OVERRIDE_VERIFIED',
       entityType: 'PosSale',
-      summary: `Supervisor ${supervisor.name} autorizou operação (${body.action ?? 'GERAL'}) no caixa de ${actor.name}.`,
+      summary: `Supervisor ${supervisor.name} autorizou operação (${parsed.data.action ?? 'GERAL'}) no caixa de ${actor.name}.`,
       ipAddress: request.ip,
       requestId: request.id,
     });
@@ -1085,7 +1276,7 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
     const data = parsed.data;
     const actor = request.authUser!;
 
-    const session = await prisma.$transaction(async (tx) => {
+    const session = await runSerializedWriteTx(prisma, async (tx) => {
       const existingOpen = await tx.posCashSession.findFirst({
         where: {status: 'OPEN'},
       });
@@ -1173,7 +1364,7 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
       const actor = request.authUser!;
       const todayIso = todayIsoDateSP();
 
-      const result = await prisma.$transaction(async (tx) => {
+      const result = await runSerializedWriteTx(prisma, async (tx) => {
         const session = await tx.posCashSession.findUnique({
           where: {id},
           include: {account: true},
@@ -1215,7 +1406,7 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         const delta = isSangria ? -data.amountCents : data.amountCents;
         await tx.financeAccount.update({
           where: {id: session.accountId},
-          data: {balanceCents: session.account.balanceCents + delta},
+          data: {balanceCents: {increment: delta}},
         });
 
         await tx.financeCashMovement.create({
@@ -1232,12 +1423,19 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
           },
         });
 
-        await tx.posCashSession.update({
-          where: {id: session.id},
+        const claimedSession = await tx.posCashSession.updateMany({
+          where: {id: session.id, status: 'OPEN'},
           data: {
             expectedCashCents: metrics.closingDiff.expectedCashCents + delta,
           },
         });
+        if (claimedSession.count !== 1) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: 'Este caixa já foi fechado e não aceita novas movimentações.',
+          });
+        }
 
         await writeAuditLog(tx, {
           actorUserId: actor.userId,
@@ -1295,7 +1493,10 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         const pdfBytes = generatePosReportPdfBytes(report);
         return reply
           .header('Content-Type', 'application/pdf')
-          .header('Content-Disposition', `inline; filename="relatorio-x-${metrics.session.code}.pdf"`)
+          .header(
+            'Content-Disposition',
+            `inline; filename="${sanitizeFilenameForHeader(`relatorio-x-${metrics.session.code}.pdf`)}"`,
+          )
           .send(Buffer.from(pdfBytes));
       }
 
@@ -1321,7 +1522,7 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
       const actor = request.authUser!;
       const countedByMethod = normalizePosMethodMap(data.countedByMethod);
 
-      const closed = await prisma.$transaction(async (tx) => {
+      const closed = await runSerializedWriteTx(prisma, async (tx) => {
         const metrics = await computeSessionReportMetrics(tx, id);
         if (metrics.session.status !== 'OPEN') {
           throw new AppError({
@@ -1340,8 +1541,8 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
           countedByMethod,
         });
 
-        const updated = await tx.posCashSession.update({
-          where: {id},
+        const claimedClose = await tx.posCashSession.updateMany({
+          where: {id, status: 'OPEN'},
           data: {
             status: 'CLOSED',
             expectedCashCents: closingDiff.expectedCashCents,
@@ -1356,6 +1557,16 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
             closedByName: actor.name,
             closedAt: new Date(),
           },
+        });
+        if (claimedClose.count !== 1) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: 'Esta sessão de caixa já foi encerrada simultaneamente.',
+          });
+        }
+        const updated = await tx.posCashSession.findUniqueOrThrow({
+          where: {id},
           include: {
             account: true,
             movements: {orderBy: {createdAt: 'asc'}},
@@ -1429,7 +1640,7 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         .header('Content-Type', 'application/pdf')
         .header(
           'Content-Disposition',
-          `inline; filename="relatorio-${reportKind.toLowerCase()}-${metrics.session.code}.pdf"`,
+          `inline; filename="${sanitizeFilenameForHeader(`relatorio-${reportKind.toLowerCase()}-${metrics.session.code}.pdf`)}"`,
         )
         .send(Buffer.from(pdfBytes));
     },
@@ -1491,7 +1702,40 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
     }
 
     const data = parsed.data;
+    const clientRequestId = data.clientRequestId?.trim() || null;
     const actor = request.authUser!;
+
+    const fullSaleInclude = {
+      items: {orderBy: {sortOrder: 'asc' as const}},
+      payments: true,
+      rentalOrder: true,
+      contract: true,
+      fiscalDocuments: {
+        select: {
+          id: true,
+          code: true,
+          model: true,
+          environment: true,
+          status: true,
+          series: true,
+          documentNumber: true,
+          accessKey: true,
+          issuedAt: true,
+        },
+        orderBy: {issuedAt: 'desc' as const},
+      },
+    };
+
+    if (clientRequestId) {
+      const existingSale = await prisma.posSale.findUnique({
+        where: {clientRequestId},
+        include: fullSaleInclude,
+      });
+      if (existingSale) {
+        return reply.status(200).send({sale: existingSale, idempotentReplay: true});
+      }
+    }
+
     const todayIso = todayIsoDateSP();
     const pickupDate = data.pickupDate || todayIso;
     const returnDate = data.returnDate || shiftIsoDateDays(pickupDate, 1);
@@ -1518,7 +1762,12 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
           message: `${reasonLabel} exige permissão específica ou autorização do gerente/dono via PIN/senha.`,
         });
       }
-      const sup = await verifySupervisorCredential(prisma, data.supervisorAuth, requiredPerms);
+      const sup = await verifySupervisorCredential(prisma, data.supervisorAuth, requiredPerms, {
+        sessionId: actor.sessionId,
+        ip: request.ip,
+        sessionLimiter: supervisorSessionLimiter,
+        ipLimiter: supervisorIpLimiter,
+      });
       if (!sup) {
         throw new AppError({
           code: ErrorCode.UNAUTHORIZED,
@@ -1536,11 +1785,23 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
       await verifySupervisorOnce(['pos:discount', 'approvals:manage'], 'Lançar item de valor livre');
     }
 
-    const saleResult = await prisma.$transaction(async (tx) => {
-      // 1. Validar sessão de caixa aberta
-      const session = data.sessionId
-        ? await tx.posCashSession.findUnique({
-            where: {id: data.sessionId},
+    let saleResult: {id: string; replay: boolean};
+    try {
+      saleResult = await runSerializableSqliteTx(prisma, async (tx) => {
+        if (clientRequestId) {
+          const existingInsideTx = await tx.posSale.findUnique({
+            where: {clientRequestId},
+            select: {id: true},
+          });
+          if (existingInsideTx) {
+            return {id: existingInsideTx.id, replay: true};
+          }
+        }
+
+        // 1. Validar sessão de caixa aberta
+        const session = data.sessionId
+          ? await tx.posCashSession.findUnique({
+              where: {id: data.sessionId},
             include: {account: true},
           })
         : await tx.posCashSession.findFirst({
@@ -1600,6 +1861,9 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         photoDataUrl: string | null;
       }> = [];
 
+      const requestedProductTotals = new Map<string, number>();
+      const requestedVariantTotals = new Map<string, number>();
+
       for (const rawItem of data.items) {
         if (rawItem.itemType === 'PRODUCT') {
           if (!rawItem.productId) {
@@ -1621,13 +1885,15 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
               throw new AppError({code: ErrorCode.NOT_FOUND, message: `Variação de ${prod.name} não encontrada.`});
             }
           }
-          const availStock = variant ? variant.stockQty : prod.currentStockQty;
-          if (availStock < rawItem.quantity) {
-            throw new AppError({
-              code: ErrorCode.CONFLICT,
-              statusCode: 409,
-              message: `Estoque insuficiente para "${prod.name}": disponível ${availStock}, solicitado ${rawItem.quantity}.`,
-            });
+          requestedProductTotals.set(
+            prod.id,
+            (requestedProductTotals.get(prod.id) ?? 0) + rawItem.quantity,
+          );
+          if (variant) {
+            requestedVariantTotals.set(
+              variant.id,
+              (requestedVariantTotals.get(variant.id) ?? 0) + rawItem.quantity,
+            );
           }
           const promoActive =
             prod.promoPriceCents != null &&
@@ -1714,6 +1980,14 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
           });
           if (!kit || !kit.active) {
             throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Kit não encontrado ou inativo.'});
+          }
+          for (const ki of kit.items) {
+            if (ki.componentType === 'PRODUCT' && ki.productId) {
+              requestedProductTotals.set(
+                ki.productId,
+                (requestedProductTotals.get(ki.productId) ?? 0) + ki.quantity * rawItem.quantity,
+              );
+            }
           }
           const isRentalKit =
             data.isRentalMode ||
@@ -1810,6 +2084,40 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
             lateFeeDailyCents: 0,
             isRental: false,
             photoDataUrl: null,
+          });
+        }
+      }
+
+      // Validar saldo somado por produto e variação (evita passar com múltiplas linhas ou kits)
+      for (const [productId, totalReqQty] of requestedProductTotals.entries()) {
+        const prod = await tx.product.findUnique({
+          where: {id: productId},
+          select: {id: true, name: true, active: true, currentStockQty: true},
+        });
+        if (!prod || !prod.active) {
+          throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Produto componente do carrinho não encontrado ou inativo.'});
+        }
+        if (prod.currentStockQty < totalReqQty) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: `Estoque insuficiente para "${prod.name}": disponível ${prod.currentStockQty}, solicitado ${totalReqQty}.`,
+          });
+        }
+      }
+      for (const [variantId, totalReqQty] of requestedVariantTotals.entries()) {
+        const variant = await tx.productVariant.findUnique({
+          where: {id: variantId},
+          include: {product: {select: {name: true}}},
+        });
+        if (!variant || !variant.active) {
+          throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Variação de produto não encontrada ou inativa.'});
+        }
+        if (variant.stockQty < totalReqQty) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: `Estoque insuficiente na variação de "${variant.product.name}" (${variant.sku}): disponível ${variant.stockQty}, solicitado ${totalReqQty}.`,
           });
         }
       }
@@ -2320,34 +2628,49 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         }
       }
 
-      // 6. Baixar estoque de produtos vendidos e produtos dentro de kits
+      // 6. Baixar estoque de produtos vendidos e produtos dentro de kits com atualização condicional atômica
       for (const it of resolvedItems) {
         if (it.itemType === 'PRODUCT' && it.productId) {
-          const prod = await tx.product.findUniqueOrThrow({where: {id: it.productId}});
-          const nextProdQty = Math.max(0, prod.currentStockQty - it.quantity);
-          await tx.product.update({
-            where: {id: prod.id},
+          const prodUpdate = await tx.product.updateMany({
+            where: {id: it.productId, currentStockQty: {gte: it.quantity}},
             data: {
-              currentStockQty: nextProdQty,
-              salesCount: prod.salesCount + it.quantity,
+              currentStockQty: {decrement: it.quantity},
+              salesCount: {increment: it.quantity},
               lastMovedAt: new Date(),
             },
           });
-          if (it.productVariantId) {
-            const v = await tx.productVariant.findUniqueOrThrow({where: {id: it.productVariantId}});
-            await tx.productVariant.update({
-              where: {id: v.id},
-              data: {stockQty: Math.max(0, v.stockQty - it.quantity)},
+          if (prodUpdate.count !== 1) {
+            throw new AppError({
+              code: ErrorCode.CONFLICT,
+              statusCode: 409,
+              message: `Estoque insuficiente para "${it.name}" ao concluir a venda.`,
             });
+          }
+          const refreshedProd = await tx.product.findUniqueOrThrow({
+            where: {id: it.productId},
+            select: {currentStockQty: true, costCents: true},
+          });
+          if (it.productVariantId) {
+            const varUpdate = await tx.productVariant.updateMany({
+              where: {id: it.productVariantId, stockQty: {gte: it.quantity}},
+              data: {stockQty: {decrement: it.quantity}},
+            });
+            if (varUpdate.count !== 1) {
+              throw new AppError({
+                code: ErrorCode.CONFLICT,
+                statusCode: 409,
+                message: `Estoque insuficiente na variação de "${it.name}".`,
+              });
+            }
           }
           await tx.stockMovement.create({
             data: {
               itemScope: 'PRODUCT',
-              productId: prod.id,
+              productId: it.productId,
               movementType: 'SALE_OUT',
               quantityDelta: -it.quantity,
-              balanceAfter: nextProdQty,
-              unitCostCents: prod.costCents,
+              balanceAfter: refreshedProd.currentStockQty,
+              unitCostCents: refreshedProd.costCents,
               reason: `Venda PDV ${saleCode}`,
               documentRef: saleCode,
               originType: 'POS_SALE',
@@ -2362,26 +2685,34 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
           });
           for (const kp of kitProducts) {
             if (!kp.productId) continue;
-            const prod = await tx.product.findUnique({where: {id: kp.productId}});
-            if (!prod) continue;
             const qtyOut = kp.quantity * it.quantity;
-            const nextQty = Math.max(0, prod.currentStockQty - qtyOut);
-            await tx.product.update({
-              where: {id: prod.id},
+            const prodUpdate = await tx.product.updateMany({
+              where: {id: kp.productId, currentStockQty: {gte: qtyOut}},
               data: {
-                currentStockQty: nextQty,
-                salesCount: prod.salesCount + qtyOut,
+                currentStockQty: {decrement: qtyOut},
+                salesCount: {increment: qtyOut},
                 lastMovedAt: new Date(),
               },
+            });
+            if (prodUpdate.count !== 1) {
+              throw new AppError({
+                code: ErrorCode.CONFLICT,
+                statusCode: 409,
+                message: `Estoque insuficiente do componente do kit "${it.name}".`,
+              });
+            }
+            const refreshedProd = await tx.product.findUniqueOrThrow({
+              where: {id: kp.productId},
+              select: {currentStockQty: true, costCents: true},
             });
             await tx.stockMovement.create({
               data: {
                 itemScope: 'PRODUCT',
-                productId: prod.id,
+                productId: kp.productId,
                 movementType: 'SALE_OUT',
                 quantityDelta: -qtyOut,
-                balanceAfter: nextQty,
-                unitCostCents: prod.costCents,
+                balanceAfter: refreshedProd.currentStockQty,
+                unitCostCents: refreshedProd.costCents,
                 reason: `Kit vendido no PDV (${saleCode})`,
                 documentRef: saleCode,
                 originType: 'POS_SALE',
@@ -2394,20 +2725,28 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         }
       }
 
-      // 7. Debitar saldo de Vale-Troca do cliente se utilizado
+      // 7. Debitar saldo de Vale-Troca do cliente de forma atômica se utilizado
       if (paySummary.creditUsedCents > 0 && customer) {
-        await tx.customer.update({
-          where: {id: customer.id},
+        const creditDebit = await tx.customer.updateMany({
+          where: {id: customer.id, creditBalanceCents: {gte: paySummary.creditUsedCents}},
           data: {
-            creditBalanceCents: Math.max(0, customer.creditBalanceCents - paySummary.creditUsedCents),
+            creditBalanceCents: {decrement: paySummary.creditUsedCents},
           },
         });
+        if (creditDebit.count !== 1) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: 'Saldo de Vale-Troca insuficiente ao concluir a venda.',
+          });
+        }
       }
 
       // 8. Registrar venda PDV
       const sale = await tx.posSale.create({
         data: {
           code: saleCode,
+          clientRequestId,
           status: 'COMPLETED',
           kind: totals.derivedKind,
           sessionId: session.id,
@@ -2579,7 +2918,7 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         if (accountDelta !== 0) {
           await tx.financeAccount.update({
             where: {id: session.accountId},
-            data: {balanceCents: session.account.balanceCents + accountDelta},
+            data: {balanceCents: {increment: accountDelta}},
           });
         }
 
@@ -2707,39 +3046,34 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         requestId: request.id,
       });
 
-      return {
-        ...sale,
-        financeEntryId,
-        rentalOrderId,
-        contractId,
-      };
-    });
+        return {
+          id: sale.id,
+          replay: false,
+        };
+      });
+    } catch (err) {
+      const code = (err as {code?: unknown})?.code;
+      if (clientRequestId && code === 'P2002') {
+        const existingSale = await prisma.posSale.findUnique({
+          where: {clientRequestId},
+          include: fullSaleInclude,
+        });
+        if (existingSale) {
+          return reply.status(200).send({sale: existingSale, idempotentReplay: true});
+        }
+      }
+      throw err;
+    }
 
     const fullSale = await prisma.posSale.findUniqueOrThrow({
       where: {id: saleResult.id},
-      include: {
-        items: {orderBy: {sortOrder: 'asc'}},
-        payments: true,
-        rentalOrder: true,
-        contract: true,
-        fiscalDocuments: {
-          select: {
-            id: true,
-            code: true,
-            model: true,
-            environment: true,
-            status: true,
-            series: true,
-            documentNumber: true,
-            accessKey: true,
-            issuedAt: true,
-          },
-          orderBy: {issuedAt: 'desc'},
-        },
-      },
+      include: fullSaleInclude,
     });
 
-    return reply.status(201).send({sale: fullSale});
+    return reply.status(saleResult.replay ? 200 : 201).send({
+      sale: fullSale,
+      ...(saleResult.replay ? {idempotentReplay: true} : {}),
+    });
   });
 
   // Listar vendas do PDV
@@ -2851,7 +3185,10 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
 
     return reply
       .header('Content-Type', 'application/pdf')
-      .header('Content-Disposition', `inline; filename="cupom-${sale.code}.pdf"`)
+      .header(
+        'Content-Disposition',
+        `inline; filename="${sanitizeFilenameForHeader(`cupom-${sale.code}.pdf`)}"`,
+      )
       .send(Buffer.from(pdfBytes));
   });
 
@@ -2911,10 +3248,17 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
           message: 'Cancelamento de venda exige permissão específica ou autorização gerencial.',
         });
       }
-      const sup = await verifySupervisorCredential(prisma, data.supervisorAuth, [
-        'pos:cancel',
-        'approvals:manage',
-      ]);
+      const sup = await verifySupervisorCredential(
+        prisma,
+        data.supervisorAuth,
+        ['pos:cancel', 'approvals:manage'],
+        {
+          sessionId: actor.sessionId,
+          ip: request.ip,
+          sessionLimiter: supervisorSessionLimiter,
+          ipLimiter: supervisorIpLimiter,
+        },
+      );
       if (!sup) {
         throw new AppError({
           code: ErrorCode.UNAUTHORIZED,
@@ -2925,7 +3269,7 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
     }
 
     const todayIso = todayIsoDateSP();
-    const cancelledSale = await prisma.$transaction(async (tx) => {
+    const cancelledSale = await runSerializableSqliteTx(prisma, async (tx) => {
       const sale = await tx.posSale.findUnique({
         where: {id},
         include: {items: true, payments: true, session: {include: {account: true}}},
@@ -2948,34 +3292,85 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         });
       }
 
-      // Restaurar estoque dos produtos vendidos
+      const claimedCancel = await tx.posSale.updateMany({
+        where: {id: sale.id, status: 'COMPLETED'},
+        data: {
+          status: 'CANCELLED',
+          cancelledBy: cancelledByLabel,
+          cancelReason: data.reason,
+          cancelledAt: new Date(),
+        },
+      });
+      if (claimedCancel.count !== 1) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'Esta venda já foi cancelada ou alterada em outra operação.',
+        });
+      }
+
+      // Restaurar estoque dos produtos vendidos (incluindo componentes de kits) de forma atômica
       for (const it of sale.items) {
         if (it.itemType === 'PRODUCT' && it.productId) {
-          const prod = await tx.product.findUnique({where: {id: it.productId}});
-          if (prod) {
-            const nextQty = prod.currentStockQty + it.quantity;
-            await tx.product.update({
-              where: {id: prod.id},
-              data: {currentStockQty: nextQty, lastMovedAt: new Date()},
+          const existingProd = await tx.product.findUnique({
+            where: {id: it.productId},
+            select: {id: true, costCents: true},
+          });
+          if (existingProd) {
+            const updatedProd = await tx.product.update({
+              where: {id: existingProd.id},
+              data: {currentStockQty: {increment: it.quantity}, lastMovedAt: new Date()},
+              select: {currentStockQty: true},
             });
             if (it.productVariantId) {
-              const v = await tx.productVariant.findUnique({where: {id: it.productVariantId}});
-              if (v) {
-                await tx.productVariant.update({
-                  where: {id: v.id},
-                  data: {stockQty: v.stockQty + it.quantity},
-                });
-              }
+              await tx.productVariant.updateMany({
+                where: {id: it.productVariantId},
+                data: {stockQty: {increment: it.quantity}},
+              });
             }
             await tx.stockMovement.create({
               data: {
                 itemScope: 'PRODUCT',
-                productId: prod.id,
+                productId: existingProd.id,
                 movementType: 'RETURN_IN',
                 quantityDelta: it.quantity,
-                balanceAfter: nextQty,
-                unitCostCents: prod.costCents,
+                balanceAfter: updatedProd.currentStockQty,
+                unitCostCents: existingProd.costCents,
                 reason: `Estorno cancelamento ${sale.code}: ${data.reason}`,
+                documentRef: sale.code,
+                originType: 'POS_SALE_CANCEL',
+                originId: sale.id,
+                actorUserId: actor.userId,
+                actorName: actor.name,
+              },
+            });
+          }
+        } else if (it.itemType === 'KIT' && it.kitId) {
+          const kitProducts = await tx.kitItem.findMany({
+            where: {kitId: it.kitId, componentType: 'PRODUCT'},
+          });
+          for (const kp of kitProducts) {
+            if (!kp.productId) continue;
+            const qtyIn = kp.quantity * it.quantity;
+            const existingProd = await tx.product.findUnique({
+              where: {id: kp.productId},
+              select: {id: true, costCents: true},
+            });
+            if (!existingProd) continue;
+            const updatedProd = await tx.product.update({
+              where: {id: existingProd.id},
+              data: {currentStockQty: {increment: qtyIn}, lastMovedAt: new Date()},
+              select: {currentStockQty: true},
+            });
+            await tx.stockMovement.create({
+              data: {
+                itemScope: 'PRODUCT',
+                productId: existingProd.id,
+                movementType: 'RETURN_IN',
+                quantityDelta: qtyIn,
+                balanceAfter: updatedProd.currentStockQty,
+                unitCostCents: existingProd.costCents,
+                reason: `Estorno cancelamento kit ${sale.code}: ${data.reason}`,
                 documentRef: sale.code,
                 originType: 'POS_SALE_CANCEL',
                 originId: sale.id,
@@ -3023,7 +3418,7 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         if (totalSettledNonCredit > 0) {
           await tx.financeAccount.update({
             where: {id: sale.session.accountId},
-            data: {balanceCents: sale.session.account.balanceCents - totalSettledNonCredit},
+            data: {balanceCents: {decrement: totalSettledNonCredit}},
           });
           await tx.financeCashMovement.create({
             data: {
@@ -3062,14 +3457,8 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         data: {status: 'REFUNDED'},
       });
 
-      const saved = await tx.posSale.update({
+      const saved = await tx.posSale.findUniqueOrThrow({
         where: {id: sale.id},
-        data: {
-          status: 'CANCELLED',
-          cancelledBy: cancelledByLabel,
-          cancelReason: data.reason,
-          cancelledAt: new Date(),
-        },
         include: {items: true, payments: true},
       });
 
@@ -3106,7 +3495,7 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
     const actor = request.authUser!;
     const todayIso = todayIsoDateSP();
 
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await runSerializableSqliteTx(prisma, async (tx) => {
       const sale = await tx.posSale.findUnique({
         where: {id},
         include: {items: true},
@@ -3180,37 +3569,45 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         const lineRefund = perUnitNet * reqLine.quantity;
         totalRefundCents += lineRefund;
 
-        await tx.posSaleItem.update({
+        const updatedReturnItem = await tx.posSaleItem.update({
           where: {id: item.id},
-          data: {returnedQty: item.returnedQty + reqLine.quantity},
+          data: {returnedQty: {increment: reqLine.quantity}},
+          select: {returnedQty: true, quantity: true},
         });
+        if (updatedReturnItem.returnedQty > updatedReturnItem.quantity) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: `Quantidade para devolução de "${item.name}" excede o saldo disponível.`,
+          });
+        }
 
-        // Devolver produto ao estoque
+        // Devolver produto ao estoque atomicamente
         if (item.itemType === 'PRODUCT' && item.productId) {
-          const prod = await tx.product.findUnique({where: {id: item.productId}});
-          if (prod) {
-            const nextQty = prod.currentStockQty + reqLine.quantity;
-            await tx.product.update({
-              where: {id: prod.id},
-              data: {currentStockQty: nextQty, lastMovedAt: new Date()},
+          const existingProd = await tx.product.findUnique({
+            where: {id: item.productId},
+            select: {id: true, costCents: true},
+          });
+          if (existingProd) {
+            const updatedProd = await tx.product.update({
+              where: {id: existingProd.id},
+              data: {currentStockQty: {increment: reqLine.quantity}, lastMovedAt: new Date()},
+              select: {currentStockQty: true},
             });
             if (item.productVariantId) {
-              const v = await tx.productVariant.findUnique({where: {id: item.productVariantId}});
-              if (v) {
-                await tx.productVariant.update({
-                  where: {id: v.id},
-                  data: {stockQty: v.stockQty + reqLine.quantity},
-                });
-              }
+              await tx.productVariant.updateMany({
+                where: {id: item.productVariantId},
+                data: {stockQty: {increment: reqLine.quantity}},
+              });
             }
             await tx.stockMovement.create({
               data: {
                 itemScope: 'PRODUCT',
-                productId: prod.id,
+                productId: existingProd.id,
                 movementType: 'RETURN_IN',
                 quantityDelta: reqLine.quantity,
-                balanceAfter: nextQty,
-                unitCostCents: prod.costCents,
+                balanceAfter: updatedProd.currentStockQty,
+                unitCostCents: existingProd.costCents,
                 reason: `Devolução/Troca ${devCode} (${sale.code}): ${data.reason}`,
                 documentRef: devCode,
                 originType: 'POS_RETURN',
@@ -3252,7 +3649,7 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         });
         await tx.financeAccount.update({
           where: {id: openSession.accountId},
-          data: {balanceCents: openSession.account.balanceCents - totalRefundCents},
+          data: {balanceCents: {decrement: totalRefundCents}},
         });
         await tx.financeCashMovement.create({
           data: {
@@ -3427,7 +3824,7 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
     const parsedScan = parsePosScanInput(data.qrOrCode);
     const term = parsedScan.query;
 
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await runSerializedWriteTx(prisma, async (tx) => {
       const unit = await tx.rentalUnit.findFirst({
         where: {
           active: true,
@@ -3477,8 +3874,8 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
             ? 'MAINTENANCE'
             : 'LOST';
 
-      await tx.rentalUnitAllocation.update({
-        where: {id: alloc.id},
+      const claimedAlloc = await tx.rentalUnitAllocation.updateMany({
+        where: {id: alloc.id, status: alloc.status},
         data: {
           status: isClean ? 'INSPECTED_OK' : 'INSPECTED_DAMAGED',
           returnCheckedAt: new Date(),
@@ -3487,6 +3884,13 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
           returnNotes: data.notes || null,
         },
       });
+      if (claimedAlloc.count !== 1) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: `A peça ${unit.assetCode} já foi conferida simultaneamente.`,
+        });
+      }
 
       await tx.rentalUnit.update({
         where: {id: unit.id},
@@ -3596,7 +4000,7 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
         if (openSession && openSession.status === 'OPEN') {
           await tx.financeAccount.update({
             where: {id: openSession.accountId},
-            data: {balanceCents: openSession.account.balanceCents + balanceChargedCents},
+            data: {balanceCents: {increment: balanceChargedCents}},
           });
           await tx.financeCashMovement.create({
             data: {
@@ -3707,10 +4111,47 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
     }
 
     const data = parsed.data;
+    const headerIdem = request.headers['x-idempotency-key'];
+    const clientRequestId =
+      data.clientRequestId?.trim() ||
+      (typeof headerIdem === 'string' ? headerIdem.trim() : '') ||
+      null;
     const actor = request.authUser!;
     const todayIso = todayIsoDateSP();
 
-    const settled = await prisma.$transaction(async (tx) => {
+    if (clientRequestId) {
+      const existingSale = await prisma.posSale.findUnique({
+        where: {clientRequestId},
+        include: {items: {orderBy: {sortOrder: 'asc'}}, payments: true},
+      });
+      if (existingSale && existingSale.customOrderId) {
+        const co = await prisma.customOrder.findUnique({
+          where: {id: existingSale.customOrderId},
+          select: {id: true, code: true, signalPaidCents: true, remainingCents: true},
+        });
+        if (co) {
+          return reply.status(200).send({sale: existingSale, customOrder: co, idempotentReplay: true});
+        }
+      }
+    }
+
+    const settled = await runSerializedWriteTx(prisma, async (tx) => {
+      if (clientRequestId) {
+        const existingSale = await tx.posSale.findUnique({
+          where: {clientRequestId},
+          include: {items: {orderBy: {sortOrder: 'asc'}}, payments: true},
+        });
+        if (existingSale && existingSale.customOrderId) {
+          const co = await tx.customOrder.findUnique({
+            where: {id: existingSale.customOrderId},
+            select: {id: true, code: true, signalPaidCents: true, remainingCents: true},
+          });
+          if (co) {
+            return {sale: existingSale, customOrder: co, idempotentReplay: true};
+          }
+        }
+      }
+
       const session = data.sessionId
         ? await tx.posCashSession.findUnique({where: {id: data.sessionId}, include: {account: true}})
         : await tx.posCashSession.findFirst({
@@ -3773,18 +4214,18 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
       }
 
       const valeTrocaUsed = paySummary.creditUsedCents;
-      if (valeTrocaUsed > 0 && order.customer.creditBalanceCents < valeTrocaUsed) {
-        throw new AppError({
-          code: ErrorCode.CONFLICT,
-          statusCode: 409,
-          message: `Saldo de Vale-Troca do cliente insuficiente (${formatBRL(order.customer.creditBalanceCents)} disponível).`,
-        });
-      }
       if (valeTrocaUsed > 0) {
-        await tx.customer.update({
-          where: {id: order.customerId},
-          data: {creditBalanceCents: order.customer.creditBalanceCents - valeTrocaUsed},
+        const creditClaim = await tx.customer.updateMany({
+          where: {id: order.customerId, creditBalanceCents: {gte: valeTrocaUsed}},
+          data: {creditBalanceCents: {decrement: valeTrocaUsed}},
         });
+        if (creditClaim.count !== 1) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: `Saldo de Vale-Troca do cliente insuficiente (${formatBRL(order.customer.creditBalanceCents)} disponível).`,
+          });
+        }
       }
 
       const saleCode = await allocateNextSequenceCode(tx, 'VENDA_PDV', 'PDV-', 6);
@@ -3859,6 +4300,7 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
 
       const sale = await tx.posSale.create({
         data: {
+          clientRequestId,
           code: saleCode,
           status: 'COMPLETED',
           kind: 'SALE',
@@ -3942,14 +4384,25 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
             },
           });
 
-          await tx.financeInstallment.update({
-            where: {id: inst.id},
+          const claimedInst = await tx.financeInstallment.updateMany({
+            where: {
+              id: inst.id,
+              paidCents: inst.paidCents,
+              status: {notIn: ['PAID', 'CANCELLED']},
+            },
             data: {
               paidCents: nextPaid,
               status: full ? 'PAID' : 'PARTIAL',
               settledAt: full ? new Date() : inst.settledAt,
             },
           });
+          if (claimedInst.count !== 1) {
+            throw new AppError({
+              code: ErrorCode.CONFLICT,
+              statusCode: 409,
+              message: 'Parcela da encomenda alterada simultaneamente.',
+            });
+          }
           inst.paidCents = nextPaid;
           if (full) inst.status = 'PAID';
 
@@ -3996,15 +4449,19 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
       if (cashAccountDelta !== 0) {
         await tx.financeAccount.update({
           where: {id: session.accountId},
-          data: {balanceCents: session.account.balanceCents + cashAccountDelta},
+          data: {balanceCents: {increment: cashAccountDelta}},
         });
       }
 
       const nextPaidTotal = Math.min(order.totalCents, order.signalPaidCents + amountToApply);
       const nextRemaining = Math.max(0, order.totalCents - nextPaidTotal);
 
-      await tx.customOrder.update({
-        where: {id: order.id},
+      const claimedOrder = await tx.customOrder.updateMany({
+        where: {
+          id: order.id,
+          remainingCents: order.remainingCents,
+          signalPaidCents: order.signalPaidCents,
+        },
         data: {
           financeEntryId,
           posSaleId: sale.id,
@@ -4014,6 +4471,13 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
           accountId: session.accountId,
         },
       });
+      if (claimedOrder.count !== 1) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'Esta encomenda teve o saldo alterado simultaneamente.',
+        });
+      }
 
       await tx.customOrderEvent.create({
         data: {
@@ -4053,9 +4517,16 @@ export function registerPosRoutes(app: FastifyInstance, prisma: PrismaClient): v
           signalPaidCents: nextPaidTotal,
           remainingCents: nextRemaining,
         },
+        idempotentReplay: false,
       };
     });
 
-    return reply.status(201).send(settled);
+    return reply
+      .status(settled.idempotentReplay ? 200 : 201)
+      .send({
+        sale: settled.sale,
+        customOrder: settled.customOrder,
+        ...(settled.idempotentReplay ? {idempotentReplay: true} : {}),
+      });
   });
 }

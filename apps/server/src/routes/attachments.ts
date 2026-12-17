@@ -3,7 +3,7 @@ import type {FastifyInstance} from 'fastify';
 import {randomUUID} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import {AppError, ErrorCode} from '@zinc/shared';
+import {AppError, ErrorCode, sanitizeFilenameForHeader, SYSTEM_CONSTANTS} from '@zinc/shared';
 import {z} from 'zod';
 import type {DataPaths} from '../paths.js';
 import {writeAuditLog} from '../security/audit.js';
@@ -54,7 +54,10 @@ const uploadAttachmentSchema = z.object({
   category: z.string().trim().toUpperCase().default('DOCUMENT'),
   fileName: z.string().trim().min(1).max(180),
   mimeType: z.string().trim().toLowerCase(),
-  dataBase64: z.string().min(16, 'Conteúdo do arquivo inválido ou vazio.'),
+  dataBase64: z
+    .string()
+    .min(16, 'Conteúdo do arquivo inválido ou vazio.')
+    .max(SYSTEM_CONSTANTS.MAX_UPLOAD_BASE64_LENGTH, 'Arquivo excede o limite máximo suportado.'),
   thumbnailDataUrl: z.string().max(150_000).optional().nullable(),
   notes: z.string().trim().max(500).optional().nullable(),
 });
@@ -240,6 +243,7 @@ export function registerAttachmentRoutes(
       const rows = await prisma.attachment.findMany({
         where: {entityType, entityId},
         orderBy: {createdAt: 'desc'},
+        take: 200,
       });
 
       return reply.status(200).send({
@@ -409,7 +413,7 @@ export function registerAttachmentRoutes(
       }
 
       const bytes = fs.readFileSync(filePath);
-      const safeDispositionName = attachment.fileName.replace(/[\r\n"]/g, '');
+      const safeDispositionName = sanitizeFilenameForHeader(attachment.fileName);
       return reply
         .header('Content-Type', attachment.mimeType)
         .header('X-Content-Type-Options', 'nosniff')

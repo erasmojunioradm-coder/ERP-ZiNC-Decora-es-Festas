@@ -18,6 +18,7 @@ export function MyProfilePage() {
   const [phone, setPhone] = useState(user?.phone ?? '');
   const [avatarDataUrl, setAvatarDataUrl] = useState<string | null>(user?.avatarDataUrl ?? null);
   const [pin, setPin] = useState('');
+  const [pinCurrentPassword, setPinCurrentPassword] = useState('');
   const [clearPin, setClearPin] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
@@ -35,6 +36,11 @@ export function MyProfilePage() {
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     setProfileError(null);
+    const wantsPinChange = clearPin || pin.trim().length > 0;
+    if (wantsPinChange && !pinCurrentPassword) {
+      setProfileError('Informe sua senha atual para definir, alterar ou remover o PIN do PDV.');
+      return;
+    }
     setSavingProfile(true);
     try {
       const res = await apiFetch<{user: AuthUser}>('/api/v1/auth/profile', {
@@ -46,10 +52,12 @@ export function MyProfilePage() {
           avatarDataUrl,
           pin: pin.trim(),
           clearPin,
+          ...(wantsPinChange ? {currentPassword: pinCurrentPassword} : {}),
         },
       });
       updateCurrentUser(res.user);
       setPin('');
+      setPinCurrentPassword('');
       setClearPin(false);
       showToast({
         title: 'Meu perfil atualizado',
@@ -169,7 +177,7 @@ export function MyProfilePage() {
               <div className="flex items-center justify-between gap-2">
                 <p className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
                   <KeyRound className="h-4 w-4 text-violet-600" />
-                  PIN rápido de 4 a 6 dígitos (Caixa PDV)
+                  PIN rápido de 6 a 8 dígitos (Caixa PDV)
                 </p>
                 {user.hasPin && (
                   <label className="flex items-center gap-1.5 text-xs text-rose-600 cursor-pointer">
@@ -185,17 +193,29 @@ export function MyProfilePage() {
               <input
                 type="password"
                 inputMode="numeric"
-                maxLength={6}
+                maxLength={8}
                 disabled={clearPin}
                 value={pin}
-                onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
                 placeholder={
                   user.hasPin
-                    ? 'Digite um novo PIN de 4 a 6 números (ou deixe em branco)'
-                    : 'Digite 4 a 6 números para ativar'
+                    ? 'Digite um novo PIN de 6 a 8 números (ou deixe em branco)'
+                    : 'Digite 6 a 8 números para ativar'
                 }
                 className={`${inputCls} font-mono`}
               />
+              {(clearPin || pin.trim().length > 0) && (
+                <FormField label="Senha atual para confirmar alteração do PIN" required>
+                  <input
+                    type="password"
+                    required
+                    value={pinCurrentPassword}
+                    onChange={(e) => setPinCurrentPassword(e.target.value)}
+                    placeholder="Digite sua senha de login"
+                    className={inputCls}
+                  />
+                </FormField>
+              )}
             </div>
 
             {profileError && (

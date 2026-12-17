@@ -41,32 +41,63 @@ export interface DiagnosticReportInput {
   breadcrumbs?: DiagnosticEventBreadcrumb[];
 }
 
-const SENSITIVE_KEY_NAMES = new Set([
+const SENSITIVE_WORDS = new Set([
   'password',
-  'currentpassword',
-  'newpassword',
-  'ownerpassword',
-  'provisionalpassword',
-  'passwordhash',
+  'senha',
   'pin',
-  'pinhash',
   'token',
-  'rawtoken',
-  'tokenhash',
-  'sessiontoken',
-  'resetcode',
   'secret',
-  'authorization',
-  'cookie',
-  'set-cookie',
-  'x-api-key',
+  'key',
+  'credential',
+  'credentials',
   'cvv',
   'cvc',
-  'cardnumber',
+  'authorization',
+  'cookie',
   'pan',
+]);
+
+const SENSITIVE_COMPOUND_SUFFIXES = [
+  'apikey',
+  'accesstoken',
+  'refreshtoken',
+  'resetcode',
+  'confirmationcode',
+  'cardnumber',
+  'csctoken',
+  'signcode',
+  'signcodehash',
+  'signtoken',
+  'signtokenhash',
+  'sessiontoken',
+  'rawtoken',
+  'tokenhash',
+  'passwordhash',
+  'pinhash',
+  'clientsecret',
   'logodataurl',
   'avatardataurl',
-]);
+];
+
+export function splitKeyWords(key: string): string[] {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .split(/[^a-zA-Z0-9]+/)
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+export function isSensitiveKeyName(key: string): boolean {
+  const words = splitKeyWords(key);
+  if (words.some((word) => SENSITIVE_WORDS.has(word))) {
+    return true;
+  }
+  const normalized = key.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+  return SENSITIVE_COMPOUND_SUFFIXES.some(
+    (compound) => normalized === compound || normalized.endsWith(compound),
+  );
+}
 
 const ALLOWED_REQUEST_BODY_FIELDS = new Set([
   'id',
@@ -116,14 +147,24 @@ export function sanitizeDiagnosticText(input: string, maxLength = 4000): string 
   );
   text = text.replace(/(zinc_session=)([^\s;|]+)/gi, '$1[PROTEGIDO]');
 
-  // Pares chave=valor / JSON com senha, pin, token, secret, cartão
+  // Pares chave=valor / JSON com senha, pin, token, secret, cartão, código de assinatura
   text = text.replace(
-    /("(?:password|currentPassword|newPassword|ownerPassword|provisionalPassword|pin|token|sessionToken|secret|authorization|cookie|cvv|cardNumber)"\s*:\s*")([^"]*)(")/gi,
+    /("(?:password|currentPassword|newPassword|ownerPassword|provisionalPassword|pin|token|sessionToken|signToken|confirmationCode|secret|authorization|cookie|cvv|cardNumber)"\s*:\s*")([^"]*)(")/gi,
     '$1[PROTEGIDO]$3',
   );
   text = text.replace(
-    /\b(password|senha|pin|token|secret|cvv)\s*[:=]\s*([^\s,;]+)/gi,
+    /\b(password|senha|pin|token|signToken|confirmationCode|secret|cvv)\s*[:=]\s*([^\s,;]+)/gi,
     '$1=[PROTEGIDO]',
+  );
+
+  // Tokens de link público de assinatura de contrato em caminhos de URL
+  text = text.replace(
+    /(\/api\/v1\/public\/contracts\/)[^\s/?#"')\]>]+/gi,
+    '$1[TOKEN_PROTEGIDO]',
+  );
+  text = text.replace(
+    /(\/(?:#\/)?assinar-contrato\/)[^\s/?#"')\]>]+/gi,
+    '$1[TOKEN_PROTEGIDO]',
   );
 
   // Códigos de recuperação ZINC-XXXX-XXXX
@@ -206,7 +247,7 @@ export function sanitizeDiagnosticData(
     const out: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
       const lower = key.toLowerCase();
-      if (SENSITIVE_KEY_NAMES.has(lower)) {
+      if (isSensitiveKeyName(key)) {
         out[key] = '[PROTEGIDO]';
         continue;
       }

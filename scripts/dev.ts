@@ -8,9 +8,10 @@ async function startDev(): Promise<void> {
     logger: false,
   });
 
+  const host = process.env.ZINC_HOST?.trim() || '127.0.0.1';
   await zincServer.app.listen({
     port: zincServer.port,
-    host: '0.0.0.0',
+    host,
   });
 
   console.log(

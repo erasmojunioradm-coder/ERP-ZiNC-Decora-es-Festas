@@ -1,4 +1,12 @@
 declare module 'electron' {
+  export interface WebPreferences {
+    preload?: string;
+    contextIsolation?: boolean;
+    nodeIntegration?: boolean;
+    sandbox?: boolean;
+    session?: ElectronSession;
+  }
+
   export interface BrowserWindowConstructorOptions {
     width?: number;
     height?: number;
@@ -8,38 +16,59 @@ declare module 'electron' {
     icon?: string;
     backgroundColor?: string;
     autoHideMenuBar?: boolean;
-    webPreferences?: {
-      preload?: string;
-      contextIsolation?: boolean;
-      nodeIntegration?: boolean;
-      sandbox?: boolean;
-    };
+    webPreferences?: WebPreferences;
   }
+
+  export interface ElectronSession {
+    cookies?: unknown;
+  }
+
+  export interface WindowOpenHandlerDetails {
+    url: string;
+  }
+
+  export type WindowOpenHandlerResponse =
+    | {action: 'deny'}
+    | {action: 'allow'; overrideBrowserWindowOptions?: BrowserWindowConstructorOptions};
 
   export class BrowserWindow {
     constructor(options?: BrowserWindowConstructorOptions);
     static getAllWindows(): BrowserWindow[];
     loadURL(url: string): Promise<void>;
     loadFile(filePath: string): Promise<void>;
+    isMinimized(): boolean;
+    restore(): void;
+    focus(): void;
     close(): void;
     on(event: string, listener: (...args: unknown[]) => void): this;
     webContents: {
+      session: ElectronSession;
       send(channel: string, ...args: unknown[]): void;
       openDevTools(): void;
       setWindowOpenHandler(
-        handler: (details: {url: string}) => {action: 'allow' | 'deny'},
+        handler: (details: WindowOpenHandlerDetails) => WindowOpenHandlerResponse,
       ): void;
       on(
-        event: 'will-navigate',
+        event: 'will-navigate' | 'will-redirect',
         listener: (event: {preventDefault(): void}, url: string) => void,
+      ): void;
+      on(
+        event: 'did-create-window',
+        listener: (window: BrowserWindow, details: {url: string}) => void,
       ): void;
       on(event: string, listener: (...args: unknown[]) => void): void;
     };
   }
 
+  export interface IpcMainInvokeEvent {
+    senderFrame?: {url?: string} | null;
+    sender?: {getURL(): string};
+  }
+
   export const app: {
     isPackaged: boolean;
     whenReady(): Promise<void>;
+    requestSingleInstanceLock(): boolean;
     quit(): void;
     getPath(name: 'userData' | 'appData' | 'home' | 'logs'): string;
     on(event: string, listener: (...args: unknown[]) => void): void;
@@ -48,7 +77,7 @@ declare module 'electron' {
   export const ipcMain: {
     handle(
       channel: string,
-      listener: (event: unknown, ...args: unknown[]) => unknown,
+      listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown,
     ): void;
   };
 

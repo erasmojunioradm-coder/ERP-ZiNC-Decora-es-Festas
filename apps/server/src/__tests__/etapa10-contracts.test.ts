@@ -347,7 +347,7 @@ describe('@zinc/server - ETAPA 10 (Contratos: Modelos, PDF Offline, Assinatura T
     expect(c1Res.statusCode).toBe(201);
     const contract1Id = c1Res.json().contract.id as string;
 
-    // Gerar link de assinatura + código de 6 dígitos
+    // Gerar link de assinatura + código de 8 caracteres
     const sendRes = await server!.app.inject({
       method: 'POST',
       url: `/api/v1/contracts/${contract1Id}/send-for-signature`,
@@ -356,6 +356,7 @@ describe('@zinc/server - ETAPA 10 (Contratos: Modelos, PDF Offline, Assinatura T
     });
     expect(sendRes.statusCode).toBe(200);
     const {signToken, confirmationCode, whatsappUrl, contract: awaitingContract} = sendRes.json();
+    expect(confirmationCode).toMatch(/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{8}$/);
     expect(awaitingContract.status).toBe('AWAITING_SIGNATURE');
     expect(whatsappUrl).toContain('https://wa.me/5511999887766?text=');
 
@@ -373,7 +374,7 @@ describe('@zinc/server - ETAPA 10 (Contratos: Modelos, PDF Offline, Assinatura T
       method: 'POST',
       url: `/api/v1/public/contracts/${signToken}/sign`,
       payload: {
-        confirmationCode: '000000',
+        confirmationCode: 'ZZZZ9999',
         signerName: 'Mariana Festa Eventos',
         acceptTerms: true,
       },

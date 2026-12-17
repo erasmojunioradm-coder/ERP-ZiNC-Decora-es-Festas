@@ -10,6 +10,7 @@ import {
   normalizeCategoryPrefix,
   parseBRLToCents,
   RENTAL_UNIT_STATUS_META,
+  SYSTEM_CONSTANTS,
   type RentalUnitStatus,
 } from '@zinc/shared';
 import {z} from 'zod';
@@ -43,15 +44,15 @@ const rentalModelPayloadSchema = z.object({
   theme: z.string().trim().max(80).optional().nullable(),
   characterOrPrint: z.string().trim().max(80).optional().nullable(),
   material: z.string().trim().max(80).optional().nullable(),
-  costCents: z.number().int().min(0).default(0),
+  costCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).default(0),
   rentalPercentBps: z.number().int().min(0).max(500_000).default(3000),
-  dailyPriceCents: z.number().int().min(0).optional().nullable(),
-  weekendPriceCents: z.number().int().min(0).optional().nullable(),
-  weekPriceCents: z.number().int().min(0).optional().nullable(),
-  packagePriceCents: z.number().int().min(0).optional().nullable(),
-  replacementValueCents: z.number().int().min(0).default(0),
-  depositCents: z.number().int().min(0).default(0),
-  lateFeeDailyCents: z.number().int().min(0).default(0),
+  dailyPriceCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional().nullable(),
+  weekendPriceCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional().nullable(),
+  weekPriceCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional().nullable(),
+  packagePriceCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional().nullable(),
+  replacementValueCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).default(0),
+  depositCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).default(0),
+  lateFeeDailyCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).default(0),
   prepTurnoverHours: z.number().int().min(0).max(720).default(12),
   notes: z.string().trim().max(2000).optional().nullable(),
   photos: z.array(photoInputSchema).max(8, 'Máximo de 8 fotos por modelo.').optional().default([]),
@@ -62,7 +63,7 @@ const rentalModelPayloadSchema = z.object({
 const generateUnitsPayloadSchema = z.object({
   quantity: z.number().int().min(1, 'Informe pelo menos 1 unidade.').max(50, 'Máximo de 50 unidades por vez.'),
   warehouseLocation: z.string().trim().max(100).optional().nullable(),
-  acquisitionCostCents: z.number().int().min(0).optional().nullable(),
+  acquisitionCostCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional().nullable(),
   acquiredAt: z.string().trim().optional().nullable(),
   notes: z.string().trim().max(500).optional().nullable(),
 });
@@ -70,15 +71,15 @@ const generateUnitsPayloadSchema = z.object({
 const updateRentalUnitSchema = z.object({
   status: z.enum(['AVAILABLE', 'RENTED', 'MAINTENANCE', 'CLEANING', 'LOST', 'RETIRED']),
   warehouseLocation: z.string().trim().max(100).optional().nullable(),
-  maintenanceCostCents: z.number().int().min(0).optional().default(0),
+  maintenanceCostCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional().default(0),
   notes: z.string().trim().max(1000).optional().nullable(),
 });
 
 const customerPriceSchema = z.object({
   customerId: z.string().trim().min(1, 'Selecione o cliente.'),
-  dailyPriceCents: z.number().int().min(0),
-  weekendPriceCents: z.number().int().min(0).optional().nullable(),
-  weekPriceCents: z.number().int().min(0).optional().nullable(),
+  dailyPriceCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS),
+  weekendPriceCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional().nullable(),
+  weekPriceCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional().nullable(),
   notes: z.string().trim().max(500).optional().nullable(),
 });
 
@@ -259,6 +260,7 @@ export function registerCatalogRentalRoutes(app: FastifyInstance, prisma: Prisma
         where,
         include: RENTAL_MODEL_INCLUDE,
         orderBy: [{updatedAt: 'desc'}, {name: 'asc'}],
+        take: 400,
       });
 
       let serialized = rows.map(serializeRentalModel);
@@ -282,6 +284,7 @@ export function registerCatalogRentalRoutes(app: FastifyInstance, prisma: Prisma
         where: {active: true},
         include: RENTAL_MODEL_INCLUDE,
         orderBy: {name: 'asc'},
+        take: 2000,
       });
 
       const headers = [
@@ -911,7 +914,7 @@ export function registerCatalogRentalRoutes(app: FastifyInstance, prisma: Prisma
         where: {id: unitId},
         include: {
           rentalModel: {select: {id: true, code: true, name: true}},
-          events: {orderBy: {createdAt: 'desc'}},
+          events: {orderBy: {createdAt: 'desc'}, take: 200},
         },
       });
       if (!unit) {

@@ -27,6 +27,18 @@ export async function verifySecret(hash: string | null | undefined, plain: strin
   }
 }
 
+let cachedDummyPasswordHashPromise: Promise<string> | null = null;
+
+export function getDummyPasswordHash(): Promise<string> {
+  if (!cachedDummyPasswordHashPromise) {
+    cachedDummyPasswordHashPromise = hashSecret(randomBytes(32).toString('hex')).catch((err) => {
+      cachedDummyPasswordHashPromise = null;
+      throw err;
+    });
+  }
+  return cachedDummyPasswordHashPromise;
+}
+
 export function generateOpaqueToken(bytes = 32): string {
   return randomBytes(bytes).toString('base64url');
 }
@@ -44,26 +56,76 @@ export function generateReadableResetCode(): string {
   return `ZINC-${part(4)}-${part(4)}`;
 }
 
+export function generateContractConfirmationCode(length = 8): string {
+  let out = '';
+  for (let i = 0; i < length; i += 1) {
+    out += CODE_ALPHABET[randomInt(0, CODE_ALPHABET.length)];
+  }
+  return out;
+}
+
 export function hashToken(rawToken: string): string {
   return createHash('sha256').update(rawToken).digest('hex');
 }
 
-function resolveLocalEncryptionKey(rootDir: string): Buffer {
-  const envSecret = process.env.ZINC_CREDENTIALS_SECRET?.trim();
+const localEncryptionKeyCache = new Map<string, Buffer>();
+
+export function clearLocalEncryptionKeyCacheForTests(): void {
+  localEncryptionKeyCache.clear();
+}
+
+export function resolveLocalEncryptionKey(rootDir: string): Buffer {
+  const envSecret = process.env.ZINC_CREDENTIALS_SECRET?.trim() ?? '';
+  const resolvedRoot = path.resolve(rootDir);
+  const cacheKey = `${envSecret}::${resolvedRoot}`;
+  const cached = localEncryptionKeyCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
   if (envSecret) {
-    return createHash('sha256').update(envSecret).digest();
+    const derived = createHash('sha256').update(envSecret).digest();
+    localEncryptionKeyCache.set(cacheKey, derived);
+    return derived;
   }
-  fs.mkdirSync(rootDir, {recursive: true});
-  const keyFile = path.join(rootDir, '.zinc-secrets.key');
-  if (fs.existsSync(keyFile)) {
+
+  fs.mkdirSync(resolvedRoot, {recursive: true});
+  const keyFile = path.join(resolvedRoot, '.zinc-secrets.key');
+
+  const readExistingValidKey = (): Buffer => {
     const hex = fs.readFileSync(keyFile, 'utf8').trim();
-    if (/^[0-9a-f]{64}$/i.test(hex)) {
-      return Buffer.from(hex, 'hex');
+    if (!/^[0-9a-f]{64}$/i.test(hex)) {
+      throw new Error(
+        `Arquivo de chave local inválido (${keyFile}). Ele não foi sobrescrito para preservar segredos já gravados; restaure o backup válido de 64 caracteres hexadecimais.`,
+      );
     }
+    return Buffer.from(hex, 'hex');
+  };
+
+  if (fs.existsSync(keyFile)) {
+    const existing = readExistingValidKey();
+    localEncryptionKeyCache.set(cacheKey, existing);
+    return existing;
   }
+
   const key = randomBytes(32);
-  fs.writeFileSync(keyFile, key.toString('hex'), {encoding: 'utf8', mode: 0o600});
-  return key;
+  try {
+    fs.writeFileSync(keyFile, key.toString('hex'), {
+      encoding: 'utf8',
+      mode: 0o600,
+      flag: 'wx',
+    });
+    localEncryptionKeyCache.set(cacheKey, key);
+    return key;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'EEXIST') {
+      const concurrentExisting = readExistingValidKey();
+      localEncryptionKeyCache.set(cacheKey, concurrentExisting);
+      return concurrentExisting;
+    }
+    throw err;
+  }
 }
 
 export function encryptIntegrationSecret(plainText: string, rootDir: string): string {
@@ -80,18 +142,31 @@ export function decryptIntegrationSecret(
   cipherPayload: string | null | undefined,
   rootDir: string,
 ): string | null {
-  if (!cipherPayload) return null;
-  const parts = cipherPayload.split(':');
-  if (parts.length !== 4 || parts[0] !== 'v1') return null;
+  if (!cipherPayload || !cipherPayload.trim()) {
+    return null;
+  }
+  const parts = cipherPayload.trim().split(':');
+  if (parts.length !== 4 || parts[0] !== 'v1' || !parts[1] || !parts[2] || !parts[3]) {
+    console.error('[zinc-crypto] Formato inválido de credencial criptografada armazenada.');
+    throw new Error('Formato inválido de credencial criptografada armazenada.');
+  }
   try {
     const key = resolveLocalEncryptionKey(rootDir);
-    const iv = Buffer.from(parts[1]!, 'base64url');
-    const tag = Buffer.from(parts[2]!, 'base64url');
-    const data = Buffer.from(parts[3]!, 'base64url');
+    const iv = Buffer.from(parts[1], 'base64url');
+    const tag = Buffer.from(parts[2], 'base64url');
+    const data = Buffer.from(parts[3], 'base64url');
+    if (iv.length !== 12 || tag.length !== 16) {
+      throw new Error('Parâmetros AES-GCM inválidos.');
+    }
     const decipher = createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
-  } catch {
-    return null;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'erro desconhecido';
+    console.error(`[zinc-crypto] Falha ao descriptografar credencial integrada: ${message}`);
+    throw new Error(
+      'Falha ao descriptografar credencial integrada. Verifique se a chave local (.zinc-secrets.key ou ZINC_CREDENTIALS_SECRET) corresponde aos dados gravados.',
+      {cause: err},
+    );
   }
 }

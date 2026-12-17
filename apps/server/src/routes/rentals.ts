@@ -16,6 +16,7 @@ import {
   RENTAL_DELIVERY_MODE_LABELS,
   RENTAL_STATUS_META,
   shiftIsoDateDays,
+  SYSTEM_CONSTANTS,
   todayIsoDateSP,
   type CustomOrderDeliveryMode,
   type CustomOrderType,
@@ -27,6 +28,7 @@ import {
 import {z} from 'zod';
 import {writeAuditLog} from '../security/audit.js';
 import {requireAuth} from '../security/auth-middleware.js';
+import {runSerializedWriteTx} from '../security/tx-lock.js';
 import {
   allocateNextSequenceCode,
   isSafeRasterPhotoDataUrl,
@@ -106,7 +108,8 @@ const createRentalSchema = z.object({
         preferredUnitIds: z.array(z.string()).optional(),
       }),
     )
-    .min(1, 'Inclua ao menos um item na locação.'),
+    .min(1, 'Inclua ao menos um item na locação.')
+    .max(SYSTEM_CONSTANTS.MAX_ITEMS_ARRAY),
 });
 
 const rescheduleSchema = z.object({
@@ -154,20 +157,25 @@ const returnInspectSchema = z.object({
         maintenanceDescription: z.string().trim().max(400).optional().nullable(),
       }),
     )
-    .min(1, 'Conferência de ao menos uma peça é obrigatória.'),
+    .min(1, 'Conferência de ao menos uma peça é obrigatória.')
+    .max(SYSTEM_CONSTANTS.MAX_ITEMS_ARRAY),
 });
 
 const createChargeSchema = z.object({
   rentalUnitId: z.string().trim().optional().nullable(),
   chargeType: z.enum(['LATE_FEE', 'DAMAGE_REPAIR', 'MISSING_REPLACEMENT', 'CLEANING_FEE']),
   description: z.string().trim().min(3, 'Informe a descrição da cobrança.').max(240),
-  amountCents: z.number().int().positive('O valor da cobrança deve ser maior que zero.'),
+  amountCents: z
+    .number()
+    .int()
+    .positive('O valor da cobrança deve ser maior que zero.')
+    .max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS),
   notes: z.string().trim().max(500).optional().nullable(),
 });
 
 const decideChargeSchema = z.object({
   decision: z.enum(['APPROVE', 'WAIVE']),
-  amountCents: z.number().int().positive().optional(),
+  amountCents: z.number().int().positive().max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional(),
   paymentMethod: paymentMethodSchema.default('PIX'),
   accountId: z.string().trim().optional().nullable(),
   dueDate: isoDateSchema.optional(),
@@ -214,10 +222,49 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
   const canApproveCharges = requireAnyPermission(prisma, ['approvals:manage']);
 
   // Resumo operacional para Home e Badges do Sidebar
+  const OPERATIONAL_SUMMARY_PERMS = [
+    'dashboard:view',
+    'rentals:view',
+    'agenda:view',
+    'sales:view',
+    'pos:operate',
+    'contracts:view',
+    'orders:view',
+    'rentals:catalog',
+    'inventory:view',
+    'approvals:manage',
+  ];
+
   app.get(
     '/api/v1/rentals/operational-summary',
     {preHandler: requireAuth(prisma)},
-    async (_request, reply) => {
+    async (request, reply) => {
+      const actor = request.authUser!;
+      const hasAnySummaryPerm =
+        actor.isOwner || OPERATIONAL_SUMMARY_PERMS.some((p) => actor.permissionSet.has(p));
+      if (!hasAnySummaryPerm) {
+        throw new AppError({
+          code: ErrorCode.FORBIDDEN,
+          statusCode: 403,
+          message: 'Você não possui permissão para visualizar o resumo operacional.',
+        });
+      }
+
+      const canSeeRentals =
+        actor.isOwner ||
+        actor.permissionSet.has('rentals:view') ||
+        actor.permissionSet.has('agenda:view') ||
+        actor.permissionSet.has('sales:view') ||
+        actor.permissionSet.has('pos:operate');
+      const canSeeContracts = actor.isOwner || actor.permissionSet.has('contracts:view');
+      const canSeeCustomOrders = actor.isOwner || actor.permissionSet.has('orders:view');
+      const canSeeApprovals = actor.isOwner || actor.permissionSet.has('approvals:manage');
+      const canSeeMaint =
+        actor.isOwner ||
+        actor.permissionSet.has('inventory:view') ||
+        actor.permissionSet.has('rentals:view') ||
+        actor.permissionSet.has('rentals:catalog');
+
       const todayIso = todayIsoDateSP();
 
       const [
@@ -228,46 +275,59 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
         expiringContractsCount,
         activeCustomOrders,
       ] = await Promise.all([
-        prisma.rentalOrder.findMany({
-          where: {status: {notIn: ['CLOSED', 'CANCELLED']}},
-          include: {allocations: {select: {id: true, unitAssetCode: true, status: true}}},
-          orderBy: [{pickupDate: 'asc'}, {pickupTime: 'asc'}],
-        }),
-        prisma.rentalCharge.count({where: {status: 'PENDING_APPROVAL'}}),
-        prisma.rentalMaintenanceOrder.findMany({
-          where: {status: {in: ['OPEN', 'IN_PROGRESS']}},
-          include: {
-            rentalUnit: {
-              include: {rentalModel: {select: {id: true, name: true, code: true}}},
-            },
-          },
-          orderBy: {createdAt: 'desc'},
-          take: 25,
-        }),
-        prisma.contract.findMany({
-          where: {status: {in: ['DRAFT', 'AWAITING_SIGNATURE']}},
-          select: {
-            id: true,
-            code: true,
-            customerName: true,
-            status: true,
-            pickupDate: true,
-            totalCents: true,
-          },
-          orderBy: [{pickupDate: 'asc'}, {createdAt: 'desc'}],
-          take: 15,
-        }),
-        prisma.contract.count({
-          where: {
-            status: 'ACTIVE',
-            returnDate: {gte: todayIso, lte: shiftIsoDateDays(todayIso, 7)},
-          },
-        }),
-        prisma.customOrder.findMany({
-          where: {stage: {in: ['RECEIVED', 'IN_PRODUCTION', 'READY']}},
-          orderBy: [{dueDate: 'asc'}, {dueTime: 'asc'}],
-          take: 30,
-        }),
+        canSeeRentals
+          ? prisma.rentalOrder.findMany({
+              where: {status: {notIn: ['CLOSED', 'CANCELLED']}},
+              include: {allocations: {select: {id: true, unitAssetCode: true, status: true}}},
+              orderBy: [{pickupDate: 'asc'}, {pickupTime: 'asc'}],
+              take: 300,
+            })
+          : Promise.resolve([]),
+        canSeeApprovals
+          ? prisma.rentalCharge.count({where: {status: 'PENDING_APPROVAL'}})
+          : Promise.resolve(0),
+        canSeeMaint
+          ? prisma.rentalMaintenanceOrder.findMany({
+              where: {status: {in: ['OPEN', 'IN_PROGRESS']}},
+              include: {
+                rentalUnit: {
+                  include: {rentalModel: {select: {id: true, name: true, code: true}}},
+                },
+              },
+              orderBy: {createdAt: 'desc'},
+              take: 25,
+            })
+          : Promise.resolve([]),
+        canSeeContracts
+          ? prisma.contract.findMany({
+              where: {status: {in: ['DRAFT', 'AWAITING_SIGNATURE']}},
+              select: {
+                id: true,
+                code: true,
+                customerName: true,
+                status: true,
+                pickupDate: true,
+                totalCents: true,
+              },
+              orderBy: [{pickupDate: 'asc'}, {createdAt: 'desc'}],
+              take: 15,
+            })
+          : Promise.resolve([]),
+        canSeeContracts
+          ? prisma.contract.count({
+              where: {
+                status: 'ACTIVE',
+                returnDate: {gte: todayIso, lte: shiftIsoDateDays(todayIso, 7)},
+              },
+            })
+          : Promise.resolve(0),
+        canSeeCustomOrders
+          ? prisma.customOrder.findMany({
+              where: {stage: {in: ['RECEIVED', 'IN_PRODUCTION', 'READY']}},
+              orderBy: [{dueDate: 'asc'}, {dueTime: 'asc'}],
+              take: 30,
+            })
+          : Promise.resolve([]),
       ]);
 
       const todayPickups = activeOrders.filter(
@@ -465,6 +525,7 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
           },
         },
         orderBy: [{rentalModel: {name: 'asc'}}, {assetCode: 'asc'}],
+        take: 500,
       }),
       prisma.rentalUnitAllocation.findMany({
         where: {
@@ -489,10 +550,12 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
             },
           },
         },
+        take: 500,
       }),
       prisma.rentalMaintenanceOrder.findMany({
         where: {status: {in: ['OPEN', 'IN_PROGRESS']}},
         include: {rentalUnit: {select: {id: true, assetCode: true}}},
+        take: 250,
       }),
       prisma.rentalQuote.findMany({
         where: {
@@ -510,6 +573,7 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
           returnTime: true,
           holdExpiresAt: true,
         },
+        take: 250,
       }),
     ]);
 
@@ -860,7 +924,7 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
       }
 
       const actor = request.authUser!;
-      const updated = await prisma.$transaction(async (tx) => {
+      const updated = await runSerializedWriteTx(prisma, async (tx) => {
         const existing = await tx.rentalMaintenanceOrder.findUnique({
           where: {id: maintId},
           include: {rentalUnit: true},
@@ -871,18 +935,35 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
             message: 'Ordem de manutenção não encontrada.',
           });
         }
+        if (existing.status === 'COMPLETED' || existing.status === 'CANCELLED') {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: 'Esta ordem de manutenção já foi encerrada.',
+          });
+        }
 
         const isClosing =
           parsed.data.status === 'COMPLETED' || parsed.data.status === 'CANCELLED';
 
-        const maint = await tx.rentalMaintenanceOrder.update({
-          where: {id: maintId},
+        const claimed = await tx.rentalMaintenanceOrder.updateMany({
+          where: {id: maintId, status: {in: ['OPEN', 'IN_PROGRESS']}},
           data: {
             status: parsed.data.status,
             costCents: parsed.data.costCents ?? existing.costCents,
             notes: parsed.data.notes ?? existing.notes,
             completedAt: isClosing ? new Date() : null,
           },
+        });
+        if (claimed.count !== 1) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: 'Ordem de manutenção alterada simultaneamente por outro usuário.',
+          });
+        }
+        const maint = await tx.rentalMaintenanceOrder.findUniqueOrThrow({
+          where: {id: maintId},
           include: {
             rentalUnit: {include: {rentalModel: {select: {id: true, code: true, name: true}}}},
           },
@@ -1084,6 +1165,7 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
       sortOrder: number;
     }> = [];
 
+    let hasPriceReduction = false;
     for (let i = 0; i < data.items.length; i++) {
       const it = data.items[i]!;
       const qty = Math.max(1, it.quantity);
@@ -1100,6 +1182,9 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
           returnDate: data.returnDate,
         });
         const unitPrice = it.unitPriceCents ?? autoPricing.unitPriceCents;
+        if (it.unitPriceCents !== undefined && it.unitPriceCents < autoPricing.unitPriceCents) {
+          hasPriceReduction = true;
+        }
         const gross = unitPrice * qty;
         const disc = Math.min(gross, it.discountCents);
         resolvedItems.push({
@@ -1125,8 +1210,11 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
         if (!kit || !kit.active) {
           throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Kit não encontrado.'});
         }
-        const unitPrice =
-          it.unitPriceCents ?? (kit.promoPriceCents > 0 ? kit.promoPriceCents : kit.regularTotalCents);
+        const catalogPrice = kit.promoPriceCents > 0 ? kit.promoPriceCents : kit.regularTotalCents;
+        const unitPrice = it.unitPriceCents ?? catalogPrice;
+        if (it.unitPriceCents !== undefined && it.unitPriceCents < catalogPrice) {
+          hasPriceReduction = true;
+        }
         const gross = unitPrice * qty;
         const disc = Math.min(gross, it.discountCents);
         resolvedItems.push({
@@ -1152,7 +1240,11 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
         if (!prod || !prod.active) {
           throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Produto não encontrado.'});
         }
-        const unitPrice = it.unitPriceCents ?? (prod.promoPriceCents ?? prod.salePriceCents);
+        const catalogPrice = prod.promoPriceCents ?? prod.salePriceCents;
+        const unitPrice = it.unitPriceCents ?? catalogPrice;
+        if (it.unitPriceCents !== undefined && it.unitPriceCents < catalogPrice) {
+          hasPriceReduction = true;
+        }
         const gross = unitPrice * qty;
         const disc = Math.min(gross, it.discountCents);
         resolvedItems.push({
@@ -1178,8 +1270,11 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
         if (!svc || !svc.active) {
           throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Serviço não encontrado.'});
         }
-        const unitPrice =
-          it.unitPriceCents ?? (svc.basePriceCents > 0 ? svc.basePriceCents : svc.unitPriceCents);
+        const catalogPrice = svc.basePriceCents > 0 ? svc.basePriceCents : svc.unitPriceCents;
+        const unitPrice = it.unitPriceCents ?? catalogPrice;
+        if (it.unitPriceCents !== undefined && it.unitPriceCents < catalogPrice) {
+          hasPriceReduction = true;
+        }
         const gross = unitPrice * qty;
         const disc = Math.min(gross, it.discountCents);
         resolvedItems.push({
@@ -1203,6 +1298,20 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
       } else {
         throw new AppError({code: ErrorCode.VALIDATION_ERROR, message: 'Item inválido na locação.'});
       }
+    }
+
+    if (
+      hasPriceReduction &&
+      !actor.isOwner &&
+      !actor.permissionSet.has('pos:discount') &&
+      !actor.permissionSet.has('quotes:approve') &&
+      !actor.permissionSet.has('approvals:manage')
+    ) {
+      throw new AppError({
+        code: ErrorCode.FORBIDDEN,
+        statusCode: 403,
+        message: 'Você não possui permissão para conceder descontos ou reduzir preços.',
+      });
     }
 
     const subtotalCents = resolvedItems.reduce((acc, r) => acc + r.totalCents, 0);
@@ -1244,7 +1353,7 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
       ? await prisma.employee.findUnique({where: {id: data.sellerEmployeeId}})
       : null;
 
-    const rentalOrder = await prisma.$transaction(async (tx) => {
+    const rentalOrder = await runSerializedWriteTx(prisma, async (tx) => {
       const avail = await checkAvailabilityAndResolveUnits(tx, {
         pickupDate: data.pickupDate,
         pickupTime: data.pickupTime,
@@ -1336,49 +1445,70 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
         },
       });
 
-      // Baixar estoque de produtos de venda e produtos de kits
+      // Baixar estoque de produtos de venda e produtos de kits com atualização condicional atômica
       for (const it of resolvedItems) {
         if (it.itemType === 'PRODUCT' && it.productId) {
-          const prod = await tx.product.findUnique({where: {id: it.productId}});
-          if (prod) {
-            const nextStock = Math.max(0, prod.currentStockQty - it.quantity);
-            await tx.product.update({where: {id: prod.id}, data: {currentStockQty: nextStock}});
-            await tx.stockMovement.create({
-              data: {
-                itemScope: 'PRODUCT',
-                productId: prod.id,
-                movementType: 'SALE_OUT',
-                quantityDelta: -it.quantity,
-                balanceAfter: nextStock,
-                unitCostCents: prod.costCents,
-                reason: `Locação/Venda ${created.code}`,
-                documentRef: created.code,
-                originType: 'RENTAL_ORDER',
-                originId: created.id,
-                actorUserId: actor.userId,
-                actorName: actor.name,
-              },
+          const prodUpdate = await tx.product.updateMany({
+            where: {id: it.productId, currentStockQty: {gte: it.quantity}},
+            data: {currentStockQty: {decrement: it.quantity}, lastMovedAt: new Date()},
+          });
+          if (prodUpdate.count !== 1) {
+            throw new AppError({
+              code: ErrorCode.CONFLICT,
+              statusCode: 409,
+              message: `Estoque insuficiente para "${it.name}" ao reservar locação.`,
             });
           }
+          const refreshedProd = await tx.product.findUniqueOrThrow({
+            where: {id: it.productId},
+            select: {currentStockQty: true, costCents: true},
+          });
+          await tx.stockMovement.create({
+            data: {
+              itemScope: 'PRODUCT',
+              productId: it.productId,
+              movementType: 'SALE_OUT',
+              quantityDelta: -it.quantity,
+              balanceAfter: refreshedProd.currentStockQty,
+              unitCostCents: refreshedProd.costCents,
+              reason: `Locação/Venda ${created.code}`,
+              documentRef: created.code,
+              originType: 'RENTAL_ORDER',
+              originId: created.id,
+              actorUserId: actor.userId,
+              actorName: actor.name,
+            },
+          });
         } else if (it.itemType === 'KIT' && it.kitId) {
           const kitItems = await tx.kitItem.findMany({
             where: {kitId: it.kitId, componentType: 'PRODUCT'},
           });
           for (const ki of kitItems) {
             if (!ki.productId) continue;
-            const prod = await tx.product.findUnique({where: {id: ki.productId}});
-            if (!prod) continue;
             const qtyOut = ki.quantity * it.quantity;
-            const nextStock = Math.max(0, prod.currentStockQty - qtyOut);
-            await tx.product.update({where: {id: prod.id}, data: {currentStockQty: nextStock}});
+            const prodUpdate = await tx.product.updateMany({
+              where: {id: ki.productId, currentStockQty: {gte: qtyOut}},
+              data: {currentStockQty: {decrement: qtyOut}, lastMovedAt: new Date()},
+            });
+            if (prodUpdate.count !== 1) {
+              throw new AppError({
+                code: ErrorCode.CONFLICT,
+                statusCode: 409,
+                message: `Estoque insuficiente de componente do kit "${it.name}" ao reservar locação.`,
+              });
+            }
+            const refreshedProd = await tx.product.findUniqueOrThrow({
+              where: {id: ki.productId},
+              select: {currentStockQty: true, costCents: true},
+            });
             await tx.stockMovement.create({
               data: {
                 itemScope: 'PRODUCT',
-                productId: prod.id,
+                productId: ki.productId,
                 movementType: 'SALE_OUT',
                 quantityDelta: -qtyOut,
-                balanceAfter: nextStock,
-                unitCostCents: prod.costCents,
+                balanceAfter: refreshedProd.currentStockQty,
+                unitCostCents: refreshedProd.costCents,
                 reason: `Kit da locação ${created.code}`,
                 documentRef: created.code,
                 originType: 'RENTAL_ORDER',
@@ -1445,7 +1575,7 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
     const data = parsed.data;
     const actor = request.authUser!;
 
-    const updated = await prisma.$transaction(async (tx) => {
+    const updated = await runSerializedWriteTx(prisma, async (tx) => {
       const order = await tx.rentalOrder.findUnique({
         where: {id},
         include: {
@@ -1624,14 +1754,24 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
         reassignedSummary = ` Unidade alterada de ${prevAlloc?.unitAssetCode ?? ''} para ${targetUnit.assetCode}.`;
       }
 
-      const saved = await tx.rentalOrder.update({
-        where: {id: order.id},
+      const claimedOrder = await tx.rentalOrder.updateMany({
+        where: {id: order.id, status: order.status},
         data: {
           pickupDate: nextPickupDate,
           pickupTime: nextPickupTime,
           returnDate: nextReturnDate,
           returnTime: nextReturnTime,
         },
+      });
+      if (claimedOrder.count !== 1) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'A locação teve seu status alterado simultaneamente.',
+        });
+      }
+      const saved = await tx.rentalOrder.findUniqueOrThrow({
+        where: {id: order.id},
         include: {
           items: {orderBy: {sortOrder: 'asc'}},
           allocations: {orderBy: {unitAssetCode: 'asc'}},
@@ -1687,7 +1827,7 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
       const target = parsed.data.targetStatus;
       const actor = request.authUser!;
 
-      const updated = await prisma.$transaction(async (tx) => {
+      const updated = await runSerializedWriteTx(prisma, async (tx) => {
         const order = await tx.rentalOrder.findUnique({
           where: {id},
           include: {allocations: true},
@@ -1715,6 +1855,24 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
         const unitIds = order.allocations.map((a) => a.rentalUnitId);
         const now = new Date();
 
+        const claimed = await tx.rentalOrder.updateMany({
+          where: {id: order.id, status: order.status},
+          data: {
+            status: target,
+            actualPickupAt:
+              target === 'PICKED_UP' ? order.actualPickupAt ?? now : order.actualPickupAt,
+            actualReturnAt:
+              target === 'RETURNED' ? order.actualReturnAt ?? now : order.actualReturnAt,
+          },
+        });
+        if (claimed.count !== 1) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: 'A locação já teve seu status avançado por outra operação.',
+          });
+        }
+
         if (target === 'SEPARATED') {
           await tx.rentalUnitAllocation.updateMany({
             where: {rentalOrderId: order.id},
@@ -1739,15 +1897,8 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
           });
         }
 
-        const saved = await tx.rentalOrder.update({
+        const saved = await tx.rentalOrder.findUniqueOrThrow({
           where: {id: order.id},
-          data: {
-            status: target,
-            actualPickupAt:
-              target === 'PICKED_UP' ? order.actualPickupAt ?? now : order.actualPickupAt,
-            actualReturnAt:
-              target === 'RETURNED' ? order.actualReturnAt ?? now : order.actualReturnAt,
-          },
           include: {
             items: {orderBy: {sortOrder: 'asc'}},
             allocations: {orderBy: {unitAssetCode: 'asc'}},
@@ -1857,7 +2008,7 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
       const actor = request.authUser!;
       const actualReturnDate = data.actualReturnDate || todayIsoDateSP();
 
-      const result = await prisma.$transaction(async (tx) => {
+      const result = await runSerializedWriteTx(prisma, async (tx) => {
         const order = await tx.rentalOrder.findUnique({
           where: {id},
           include: {
@@ -1874,6 +2025,22 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
             statusCode: 409,
             message:
               'A conferência física só pode ser feita quando a locação está retirada, em locação ou devolvida.',
+          });
+        }
+
+        const claimedOrder = await tx.rentalOrder.updateMany({
+          where: {id: order.id, status: order.status},
+          data: {
+            status: 'INSPECTED',
+            actualReturnAt: order.actualReturnAt ?? new Date(),
+            inspectedAt: new Date(),
+          },
+        });
+        if (claimedOrder.count !== 1) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: 'Esta devolução já foi conferida simultaneamente.',
           });
         }
 
@@ -1900,8 +2067,8 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
           if (inp.returnCondition === 'DAMAGED') hasDamaged = true;
           if (inp.returnCondition === 'MISSING_ITEM') hasMissing = true;
 
-          await tx.rentalUnitAllocation.update({
-            where: {id: alloc.id},
+          const claimedAlloc = await tx.rentalUnitAllocation.updateMany({
+            where: {id: alloc.id, status: alloc.status},
             data: {
               status: isClean ? 'INSPECTED_OK' : 'INSPECTED_DAMAGED',
               returnCheckedAt: new Date(),
@@ -1911,6 +2078,13 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
               returnPhotoDataUrl: inp.returnPhotoDataUrl ?? alloc.returnPhotoDataUrl,
             },
           });
+          if (claimedAlloc.count !== 1) {
+            throw new AppError({
+              code: ErrorCode.CONFLICT,
+              statusCode: 409,
+              message: `Peça ${alloc.unitAssetCode} já foi conferida em outra requisição.`,
+            });
+          }
 
           if (isClean) {
             await tx.rentalUnit.update({
@@ -2175,7 +2349,7 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
       const data = parsed.data;
       const actor = request.authUser!;
 
-      const decided = await prisma.$transaction(async (tx) => {
+      const decided = await runSerializedWriteTx(prisma, async (tx) => {
         const charge = await tx.rentalCharge.findFirst({
           where: {id: chargeId, rentalOrderId: id},
           include: {rentalOrder: true},
@@ -2194,8 +2368,8 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
         const order = charge.rentalOrder;
 
         if (data.decision === 'WAIVE') {
-          const updatedCharge = await tx.rentalCharge.update({
-            where: {id: charge.id},
+          const claimedWaive = await tx.rentalCharge.updateMany({
+            where: {id: charge.id, rentalOrderId: id, status: 'PENDING_APPROVAL'},
             data: {
               status: 'WAIVED',
               approvedByUserId: actor.userId,
@@ -2204,6 +2378,14 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
               notes: data.notes ?? charge.notes,
             },
           });
+          if (claimedWaive.count !== 1) {
+            throw new AppError({
+              code: ErrorCode.CONFLICT,
+              statusCode: 409,
+              message: 'Esta cobrança já foi decidida anteriormente.',
+            });
+          }
+          const updatedCharge = await tx.rentalCharge.findUniqueOrThrow({where: {id: charge.id}});
 
           await tx.rentalOrderEvent.create({
             data: {
@@ -2237,6 +2419,27 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
         const deductedFromDeposit = Math.min(effectiveAmount, availableDeposit);
         const receivableBalance = effectiveAmount - deductedFromDeposit;
 
+        const claimedApprove = await tx.rentalCharge.updateMany({
+          where: {id: charge.id, rentalOrderId: id, status: 'PENDING_APPROVAL'},
+          data: {
+            amountCents: effectiveAmount,
+            deductedFromDepositCents: deductedFromDeposit,
+            receivableBalanceCents: receivableBalance,
+            status: receivableBalance > 0 ? 'CHARGED' : 'APPROVED',
+            approvedByUserId: actor.userId,
+            approvedByName: actor.name,
+            approvedAt: new Date(),
+            notes: data.notes ?? charge.notes,
+          },
+        });
+        if (claimedApprove.count !== 1) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: 'Esta cobrança já foi decidida anteriormente.',
+          });
+        }
+
         let financeEntryId: string | null = null;
         if (receivableBalance > 0) {
           const fin = await createRentalFinanceEntryTx(tx, {
@@ -2257,26 +2460,18 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
           financeEntryId = fin.financeEntryId;
         }
 
-        const updatedCharge = await tx.rentalCharge.update({
-          where: {id: charge.id},
-          data: {
-            amountCents: effectiveAmount,
-            deductedFromDepositCents: deductedFromDeposit,
-            receivableBalanceCents: receivableBalance,
-            status: receivableBalance > 0 ? 'CHARGED' : 'APPROVED',
-            approvedByUserId: actor.userId,
-            approvedByName: actor.name,
-            approvedAt: new Date(),
-            financeEntryId,
-            notes: data.notes ?? charge.notes,
-          },
-        });
+        const updatedCharge = financeEntryId
+          ? await tx.rentalCharge.update({
+              where: {id: charge.id},
+              data: {financeEntryId},
+            })
+          : await tx.rentalCharge.findUniqueOrThrow({where: {id: charge.id}});
 
         await tx.rentalOrder.update({
           where: {id: order.id},
           data: {
-            depositDeductedCents: order.depositDeductedCents + deductedFromDeposit,
-            extraChargesCents: order.extraChargesCents + effectiveAmount,
+            depositDeductedCents: {increment: deductedFromDeposit},
+            extraChargesCents: {increment: effectiveAmount},
             extraFinanceEntryId: financeEntryId ?? order.extraFinanceEntryId,
           },
         });
@@ -2319,7 +2514,7 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
     const notes = parsed.success ? parsed.data.notes : null;
     const actor = request.authUser!;
 
-    const closed = await prisma.$transaction(async (tx) => {
+    const closed = await runSerializedWriteTx(prisma, async (tx) => {
       const order = await tx.rentalOrder.findUnique({
         where: {id},
         include: {charges: true},
@@ -2345,13 +2540,23 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
       }
 
       const depositReturned = Math.max(0, order.depositHeldCents - order.depositDeductedCents);
-      const saved = await tx.rentalOrder.update({
-        where: {id: order.id},
+      const claimedClose = await tx.rentalOrder.updateMany({
+        where: {id: order.id, status: 'INSPECTED'},
         data: {
           status: 'CLOSED',
           closedAt: new Date(),
           depositReturnedCents: depositReturned,
         },
+      });
+      if (claimedClose.count !== 1) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'Esta locação já foi encerrada.',
+        });
+      }
+      const saved = await tx.rentalOrder.findUniqueOrThrow({
+        where: {id: order.id},
         include: {
           items: {orderBy: {sortOrder: 'asc'}},
           allocations: {orderBy: {unitAssetCode: 'asc'}},
@@ -2404,7 +2609,7 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
     }
 
     const actor = request.authUser!;
-    const cancelled = await prisma.$transaction(async (tx) => {
+    const cancelled = await runSerializedWriteTx(prisma, async (tx) => {
       const order = await tx.rentalOrder.findUnique({
         where: {id},
         include: {items: true, allocations: true},
@@ -2420,27 +2625,77 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
         });
       }
 
+      const claimedCancel = await tx.rentalOrder.updateMany({
+        where: {id: order.id, status: {in: ['RESERVED', 'SEPARATED']}},
+        data: {
+          status: 'CANCELLED',
+          cancelledAt: new Date(),
+          cancellationReason: parsed.data.reason,
+        },
+      });
+      if (claimedCancel.count !== 1) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'Esta reserva já foi cancelada ou retirada simultaneamente.',
+        });
+      }
+
       await tx.rentalUnitAllocation.updateMany({
         where: {rentalOrderId: order.id},
         data: {status: 'RELEASED'},
       });
 
-      // Estornar produtos de venda reservados
+      // Estornar produtos de venda reservados atomicamente
       for (const it of order.items) {
         if (it.itemType === 'PRODUCT' && it.productId) {
-          const prod = await tx.product.findUnique({where: {id: it.productId}});
+          const prod = await tx.product.findUnique({where: {id: it.productId}, select: {id: true, costCents: true}});
           if (prod) {
-            const nextStock = prod.currentStockQty + it.quantity;
-            await tx.product.update({where: {id: prod.id}, data: {currentStockQty: nextStock}});
+            const updatedProd = await tx.product.update({
+              where: {id: prod.id},
+              data: {currentStockQty: {increment: it.quantity}, lastMovedAt: new Date()},
+              select: {currentStockQty: true},
+            });
             await tx.stockMovement.create({
               data: {
                 itemScope: 'PRODUCT',
                 productId: prod.id,
                 movementType: 'RETURN_IN',
                 quantityDelta: it.quantity,
-                balanceAfter: nextStock,
+                balanceAfter: updatedProd.currentStockQty,
                 unitCostCents: prod.costCents,
                 reason: `Cancelamento da reserva ${order.code}`,
+                documentRef: order.code,
+                originType: 'RENTAL_ORDER',
+                originId: order.id,
+                actorUserId: actor.userId,
+                actorName: actor.name,
+              },
+            });
+          }
+        } else if (it.itemType === 'KIT' && it.kitId) {
+          const kitItems = await tx.kitItem.findMany({
+            where: {kitId: it.kitId, componentType: 'PRODUCT'},
+          });
+          for (const ki of kitItems) {
+            if (!ki.productId) continue;
+            const qtyIn = ki.quantity * it.quantity;
+            const prod = await tx.product.findUnique({where: {id: ki.productId}, select: {id: true, costCents: true}});
+            if (!prod) continue;
+            const updatedProd = await tx.product.update({
+              where: {id: prod.id},
+              data: {currentStockQty: {increment: qtyIn}, lastMovedAt: new Date()},
+              select: {currentStockQty: true},
+            });
+            await tx.stockMovement.create({
+              data: {
+                itemScope: 'PRODUCT',
+                productId: prod.id,
+                movementType: 'RETURN_IN',
+                quantityDelta: qtyIn,
+                balanceAfter: updatedProd.currentStockQty,
+                unitCostCents: prod.costCents,
+                reason: `Cancelamento da reserva (kit) ${order.code}`,
                 documentRef: order.code,
                 originType: 'RENTAL_ORDER',
                 originId: order.id,
@@ -2452,13 +2707,8 @@ export function registerRentalRoutes(app: FastifyInstance, prisma: PrismaClient)
         }
       }
 
-      const saved = await tx.rentalOrder.update({
+      const saved = await tx.rentalOrder.findUniqueOrThrow({
         where: {id: order.id},
-        data: {
-          status: 'CANCELLED',
-          cancelledAt: new Date(),
-          cancellationReason: parsed.data.reason,
-        },
         include: {
           items: {orderBy: {sortOrder: 'asc'}},
           allocations: {orderBy: {unitAssetCode: 'asc'}},

@@ -8,12 +8,14 @@ import {
   parseNfeXml,
   PURCHASE_CLASSIFICATION_META,
   PURCHASE_ORDER_STATUS_META,
+  SYSTEM_CONSTANTS,
   todayIsoDateSP,
   type PurchaseClassification,
   type PurchaseOrderStatus,
 } from '@zinc/shared';
 import {z} from 'zod';
 import {writeAuditLog} from '../security/audit.js';
+import {runSerializedWriteTx} from '../security/tx-lock.js';
 import {
   allocateNextRentalAssetCode,
   allocateNextSequenceCode,
@@ -47,8 +49,8 @@ const purchaseItemInputSchema = z.object({
   description: z.string().trim().min(2, 'Informe a descrição do item de compra.').max(180),
   skuOrCode: z.string().trim().max(60).optional().nullable(),
   unit: z.string().trim().max(24).default('UNIDADE'),
-  orderedQty: z.number().int().min(1).max(100_000),
-  unitCostCents: z.number().int().min(0),
+  orderedQty: z.number().int().min(1).max(SYSTEM_CONSTANTS.MAX_QTY),
+  unitCostCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS),
   targetLocation: z.string().trim().max(120).optional().nullable(),
   lotCode: z.string().trim().max(60).optional().nullable(),
   lotExpiresAt: z
@@ -111,7 +113,10 @@ const createPurchaseOrderSchema = z.object({
   notes: z.string().trim().max(2000).optional().nullable(),
   saveAsDraft: z.boolean().default(false),
   receiveImmediately: z.boolean().default(false),
-  items: z.array(purchaseItemInputSchema).min(1, 'Inclua ao menos um item no pedido de compra.'),
+  items: z
+    .array(purchaseItemInputSchema)
+    .min(1, 'Inclua ao menos um item no pedido de compra.')
+    .max(SYSTEM_CONSTANTS.MAX_ITEMS_ARRAY),
 });
 
 const receivePurchaseSchema = z.object({
@@ -135,8 +140,8 @@ const receivePurchaseSchema = z.object({
     .array(
       z.object({
         purchaseOrderItemId: z.string().trim().min(1),
-        qtyToReceive: z.number().int().min(0),
-        unitCostCents: z.number().int().min(0).optional(),
+        qtyToReceive: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_QTY),
+        unitCostCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional(),
         targetLocation: z.string().trim().max(120).optional().nullable(),
         lotCode: z.string().trim().max(60).optional().nullable(),
         lotExpiresAt: z
@@ -148,11 +153,15 @@ const receivePurchaseSchema = z.object({
           .or(z.literal('').transform(() => null)),
       }),
     )
-    .min(1, 'Informe ao menos um item para recebimento.'),
+    .min(1, 'Informe ao menos um item para recebimento.')
+    .max(SYSTEM_CONSTANTS.MAX_ITEMS_ARRAY),
 });
 
 const parseXmlSchema = z.object({
-  xmlContent: z.string().min(30, 'Envie o conteúdo XML da NF-e.'),
+  xmlContent: z
+    .string()
+    .min(30, 'Envie o conteúdo XML da NF-e.')
+    .max(SYSTEM_CONSTANTS.MAX_XML_BYTES),
 });
 
 function resolveFinanceCategoryCodeForPurchase(classification: PurchaseClassification): string {
@@ -382,6 +391,7 @@ export function registerPurchaseRoutes(app: FastifyInstance, prisma: PrismaClien
         receipts: {orderBy: {createdAt: 'desc'}},
       },
       orderBy: {createdAt: 'desc'},
+      take: 200,
     });
 
     return reply.status(200).send({
@@ -455,6 +465,18 @@ export function registerPurchaseRoutes(app: FastifyInstance, prisma: PrismaClien
         });
       }
 
+      const claimedItem = await tx.purchaseOrderItem.updateMany({
+        where: {id: item.id, receivedQty: item.receivedQty},
+        data: {receivedQty: {increment: lineInput.qtyToReceive}},
+      });
+      if (claimedItem.count !== 1) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: `O recebimento de "${item.description}" foi processado simultaneamente por outra requisição.`,
+        });
+      }
+
       const unitCost = lineInput.unitCostCents ?? item.unitCostCents;
       const lineReceivedCents = lineInput.qtyToReceive * unitCost;
       totalReceivedCents += lineReceivedCents;
@@ -485,17 +507,18 @@ export function registerPurchaseRoutes(app: FastifyInstance, prisma: PrismaClien
 
         const prod = await tx.product.findUnique({where: {id: productId}});
         if (!prod) continue;
-        const nextBalance = prod.currentStockQty + lineInput.qtyToReceive;
-        await tx.product.update({
+        const updatedProd = await tx.product.update({
           where: {id: prod.id},
           data: {
-            currentStockQty: nextBalance,
+            currentStockQty: {increment: lineInput.qtyToReceive},
             costCents: unitCost > 0 ? unitCost : prod.costCents,
             storeLocation: prod.storeLocation || targetLoc,
             trackLots: Boolean(lotCode || prod.trackLots),
             lastMovedAt: new Date(),
           },
+          select: {currentStockQty: true},
         });
+        const nextBalance = updatedProd.currentStockQty;
 
         let createdLotId: string | null = null;
         if (lotCode) {
@@ -557,17 +580,18 @@ export function registerPurchaseRoutes(app: FastifyInstance, prisma: PrismaClien
         const cons = await tx.consumableItem.findUnique({where: {id: consumableId}});
         if (!cons) continue;
         const addedUsageQty = lineInput.qtyToReceive * Math.max(1, cons.conversionFactor);
-        const nextBalance = cons.currentStockQty + addedUsageQty;
-        await tx.consumableItem.update({
+        const updatedCons = await tx.consumableItem.update({
           where: {id: cons.id},
           data: {
-            currentStockQty: nextBalance,
+            currentStockQty: {increment: addedUsageQty},
             costCents: unitCost > 0 ? unitCost : cons.costCents,
             location: cons.location || targetLoc,
             trackLots: Boolean(lotCode || cons.trackLots),
             lastMovedAt: new Date(),
           },
+          select: {currentStockQty: true},
         });
+        const nextBalance = updatedCons.currentStockQty;
 
         let createdLotId: string | null = null;
         if (lotCode) {
@@ -701,11 +725,6 @@ export function registerPurchaseRoutes(app: FastifyInstance, prisma: PrismaClien
         summaryLog.push({description: item.description, generatedFixedAssets: generatedAssets});
       }
 
-      await tx.purchaseOrderItem.update({
-        where: {id: item.id},
-        data: {receivedQty: item.receivedQty + lineInput.qtyToReceive},
-      });
-
       summaryLog.push({
         itemId: item.id,
         classification: item.classification,
@@ -807,14 +826,24 @@ export function registerPurchaseRoutes(app: FastifyInstance, prisma: PrismaClien
         ? 'PARTIALLY_RECEIVED'
         : order.status;
 
-    const updatedOrder = await tx.purchaseOrder.update({
-      where: {id: order.id},
+    const claimedOrder = await tx.purchaseOrder.updateMany({
+      where: {id: order.id, status: order.status},
       data: {
         status: nextOrderStatus,
         financeEntryId: order.financeEntryId ?? generatedFinanceEntryId,
         nfeNumber: params.invoiceNumber || order.nfeNumber,
         nfeAccessKey: params.nfeAccessKey || order.nfeAccessKey,
       },
+    });
+    if (claimedOrder.count !== 1) {
+      throw new AppError({
+        code: ErrorCode.CONFLICT,
+        statusCode: 409,
+        message: 'O pedido de compra foi atualizado simultaneamente por outro processo.',
+      });
+    }
+    const updatedOrder = await tx.purchaseOrder.findUniqueOrThrow({
+      where: {id: order.id},
       include: {items: true, receipts: {orderBy: {createdAt: 'desc'}}},
     });
 
@@ -844,7 +873,7 @@ export function registerPurchaseRoutes(app: FastifyInstance, prisma: PrismaClien
     const data = parsed.data;
     const actor = request.authUser!;
 
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await runSerializedWriteTx(prisma, async (tx) => {
       const code = await allocateNextSequenceCode(tx, 'COMPRA', 'CMP-', 6);
       const orderDate = data.orderDate ?? todayIsoDateSP();
       const totalCents = data.items.reduce(
@@ -950,7 +979,7 @@ export function registerPurchaseRoutes(app: FastifyInstance, prisma: PrismaClien
     const data = parsed.data;
     const actor = request.authUser!;
 
-    const result = await prisma.$transaction((tx) =>
+    const result = await runSerializedWriteTx(prisma, (tx) =>
       processPurchaseReceiptInternal({
         tx,
         orderId: id,
@@ -973,36 +1002,59 @@ export function registerPurchaseRoutes(app: FastifyInstance, prisma: PrismaClien
   app.post('/api/v1/purchases/:id/cancel', {preHandler: canManage}, async (request, reply) => {
     const {id} = request.params as {id: string};
     const actor = request.authUser!;
-    const order = await prisma.purchaseOrder.findUnique({where: {id}});
-    if (!order) {
-      throw new AppError({
-        code: ErrorCode.NOT_FOUND,
-        message: 'Pedido de compra não encontrado.',
-        statusCode: 404,
-      });
-    }
-    if (order.status === 'PARTIALLY_RECEIVED' || order.status === 'RECEIVED') {
-      throw new AppError({
-        code: ErrorCode.VALIDATION_ERROR,
-        message: 'Não é possível cancelar pedido que já possui recebimentos registrados.',
-      });
-    }
 
-    const updated = await prisma.purchaseOrder.update({
-      where: {id},
-      data: {status: 'CANCELLED'},
-    });
+    const updated = await runSerializedWriteTx(prisma, async (tx) => {
+      const order = await tx.purchaseOrder.findUnique({where: {id}});
+      if (!order) {
+        throw new AppError({
+          code: ErrorCode.NOT_FOUND,
+          message: 'Pedido de compra não encontrado.',
+          statusCode: 404,
+        });
+      }
+      if (order.status === 'PARTIALLY_RECEIVED' || order.status === 'RECEIVED') {
+        throw new AppError({
+          code: ErrorCode.VALIDATION_ERROR,
+          message: 'Não é possível cancelar pedido que já possui recebimentos registrados.',
+        });
+      }
+      if (order.status === 'CANCELLED') {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'Este pedido de compra já foi cancelado.',
+        });
+      }
 
-    await writeAuditLog(prisma, {
-      actorUserId: actor.userId,
-      actorName: actor.name,
-      actorRole: actor.roleName,
-      action: 'PURCHASE_ORDER_CANCELLED',
-      entityType: 'PurchaseOrder',
-      entityId: id,
-      summary: `Pedido de compra ${order.code} cancelado por ${actor.name}.`,
-      ipAddress: request.ip,
-      requestId: request.id,
+      const claimed = await tx.purchaseOrder.updateMany({
+        where: {
+          id,
+          status: {notIn: ['PARTIALLY_RECEIVED', 'RECEIVED', 'CANCELLED']},
+        },
+        data: {status: 'CANCELLED'},
+      });
+      if (claimed.count !== 1) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'O pedido de compra mudou de status simultaneamente.',
+        });
+      }
+      const saved = await tx.purchaseOrder.findUniqueOrThrow({where: {id}});
+
+      await writeAuditLog(tx, {
+        actorUserId: actor.userId,
+        actorName: actor.name,
+        actorRole: actor.roleName,
+        action: 'PURCHASE_ORDER_CANCELLED',
+        entityType: 'PurchaseOrder',
+        entityId: id,
+        summary: `Pedido de compra ${order.code} cancelado por ${actor.name}.`,
+        ipAddress: request.ip,
+        requestId: request.id,
+      });
+
+      return saved;
     });
 
     return reply.status(200).send({order: updated});

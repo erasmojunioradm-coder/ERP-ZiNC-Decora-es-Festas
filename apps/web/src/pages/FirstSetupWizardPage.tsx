@@ -14,18 +14,16 @@ const inputCls =
   'min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-violet-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white';
 
 export function FirstSetupWizardPage() {
-  const {applySession, isDevPreview} = useAuth();
+  const {applySession} = useAuth();
   const {showToast} = useToast();
 
   const [step, setStep] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showSetupTokenField, setShowSetupTokenField] = useState(false);
+  const [setupToken, setSetupToken] = useState('');
 
-  const showDevQuickFill =
-    isDevPreview ||
-    import.meta.env.DEV ||
-    (typeof window !== 'undefined' &&
-      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'));
+  const showDevQuickFill = Boolean(import.meta.env.DEV);
 
   const [owner, setOwner] = useState({
     name: '',
@@ -47,8 +45,8 @@ export function FirstSetupWizardPage() {
     if (!isValidCPF(owner.cpf)) return 'Informe um CPF válido para a conta do Dono.';
     if (owner.password.length < 8) return 'A senha do Dono deve ter no mínimo 8 caracteres.';
     if (owner.password !== owner.confirmPassword) return 'As senhas digitadas não coincidem.';
-    if (owner.pin && !/^\d{4,6}$/.test(owner.pin)) {
-      return 'O PIN do PDV deve conter de 4 a 6 números (ou fique em branco).';
+    if (owner.pin && !/^\d{6,8}$/.test(owner.pin)) {
+      return 'O PIN do PDV deve conter de 6 a 8 números (ou fique em branco).';
     }
     return null;
   };
@@ -104,7 +102,7 @@ export function FirstSetupWizardPage() {
       phone: '(11) 99999-1111',
       password: 'Zinc@2026!',
       confirmPassword: 'Zinc@2026!',
-      pin: '1234',
+      pin: '123456',
     });
     setCompany({
       ...EMPTY_COMPANY_FORM,
@@ -146,10 +144,15 @@ export function FirstSetupWizardPage() {
     setErrorMsg(null);
     setSubmitting(true);
     try {
+      const headers: Record<string, string> = {};
+      if (setupToken.trim()) {
+        headers['X-Zinc-Setup-Token'] = setupToken.trim();
+      }
       const res = await apiFetch<{user: AuthUser; sessionToken: string}>(
         '/api/v1/setup/complete',
         {
           method: 'POST',
+          headers,
           body: {
             owner: {
               name: owner.name.trim(),
@@ -170,11 +173,18 @@ export function FirstSetupWizardPage() {
         tone: 'success',
       });
     } catch (err) {
-      setErrorMsg(
-        err instanceof ApiClientError
-          ? err.message
-          : 'Não foi possível concluir a configuração inicial.',
-      );
+      if (err instanceof ApiClientError && err.status === 403) {
+        setShowSetupTokenField(true);
+        setErrorMsg(
+          'Por segurança, o primeiro acesso deve ser concluído no próprio computador do Servidor (localhost/127.0.0.1) ou informando o token de instalação exibido no log do servidor.',
+        );
+      } else {
+        setErrorMsg(
+          err instanceof ApiClientError
+            ? err.message
+            : 'Não foi possível concluir a configuração inicial.',
+        );
+      }
     } finally {
       setSubmitting(false);
     }
@@ -325,18 +335,18 @@ export function FirstSetupWizardPage() {
                   </FormField>
 
                   <FormField
-                    label="PIN rápido do Caixa PDV (4 a 6 números, opcional)"
-                    hint="Permite trocar de operador rapidamente no balcão."
+                    label="PIN rápido do Caixa PDV (6 a 8 números, opcional)"
+                    hint="Permite autorizar operações rápidas no balcão."
                   >
                     <input
                       type="password"
                       inputMode="numeric"
-                      maxLength={6}
+                      maxLength={8}
                       value={owner.pin}
                       onChange={(e) =>
-                        setOwner({...owner, pin: e.target.value.replace(/\D/g, '').slice(0, 6)})
+                        setOwner({...owner, pin: e.target.value.replace(/\D/g, '').slice(0, 8)})
                       }
-                      placeholder="Ex.: 1234"
+                      placeholder="Ex.: 123456"
                       className={`${inputCls} font-mono`}
                     />
                   </FormField>
@@ -417,6 +427,23 @@ export function FirstSetupWizardPage() {
                     </p>
                   </div>
                 </div>
+              </div>
+            )}
+
+            {showSetupTokenField && (
+              <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50/70 p-4 dark:border-amber-900 dark:bg-amber-950/30">
+                <FormField
+                  label="Token de instalação (para configurar remotamente)"
+                  hint="Consulte o log inicial do servidor ou o arquivo .zinc-setup.token na pasta de dados do computador Servidor."
+                >
+                  <input
+                    type="text"
+                    value={setupToken}
+                    onChange={(e) => setSetupToken(e.target.value)}
+                    placeholder="Cole aqui o token de instalação"
+                    className={`${inputCls} font-mono`}
+                  />
+                </FormField>
               </div>
             )}
 

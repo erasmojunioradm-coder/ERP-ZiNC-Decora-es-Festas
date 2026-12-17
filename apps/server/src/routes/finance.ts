@@ -15,6 +15,7 @@ import {
   parseIsoDateParts,
   parseXlsxBytes,
   resolveEffectiveInstallmentStatus,
+  SYSTEM_CONSTANTS,
   todayIsoDateSP,
   type FinanceAccountType,
   type FinanceCategoryType,
@@ -24,6 +25,7 @@ import {
 } from '@zinc/shared';
 import {z} from 'zod';
 import {writeAuditLog} from '../security/audit.js';
+import {runSerializedWriteTx} from '../security/tx-lock.js';
 import {allocateNextSequenceCode, requireAnyPermission} from './catalog-helpers.js';
 
 const isoDateSchema = z
@@ -124,7 +126,11 @@ const updateAccountSchema = z.object({
 const createTransferSchema = z.object({
   fromAccountId: z.string().trim().min(1, 'Selecione a conta de origem.'),
   toAccountId: z.string().trim().min(1, 'Selecione a conta de destino.'),
-  amountCents: z.number().int().positive('Informe um valor positivo para transferência.'),
+  amountCents: z
+    .number()
+    .int()
+    .positive('Informe um valor positivo para transferência.')
+    .max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS),
   movementDate: isoDateSchema.optional(),
   description: z.string().trim().max(200).optional().nullable(),
 });
@@ -138,7 +144,11 @@ const createEntrySchema = z.object({
   customerId: z.string().trim().optional().nullable(),
   supplierId: z.string().trim().optional().nullable(),
   paymentMethod: paymentMethodSchema.default('PIX'),
-  totalCents: z.number().int().positive('O valor total deve ser maior que zero.'),
+  totalCents: z
+    .number()
+    .int()
+    .positive('O valor total deve ser maior que zero.')
+    .max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS),
   installmentCount: z.number().int().min(1).max(60).default(1),
   recurrence: recurrenceSchema.default('MONTHLY'),
   issueDate: isoDateSchema.optional(),
@@ -161,7 +171,7 @@ const settleInstallmentSchema = z.object({
   accountId: z.string().trim().min(1, 'Selecione a conta ou caixa para movimentação.'),
   paymentMethod: paymentMethodSchema,
   settledDate: isoDateSchema.optional(),
-  principalCents: z.number().int().positive().optional(),
+  principalCents: z.number().int().positive().max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional(),
   interestCents: z.number().int().min(0).max(1_000_000_000).optional(),
   lateFeeCents: z.number().int().min(0).max(1_000_000_000).optional(),
   discountCents: z.number().int().min(0).max(1_000_000_000).default(0),
@@ -187,6 +197,7 @@ const openingBalancesSchema = z.object({
         isDefault: z.boolean().optional(),
       }),
     )
+    .max(500)
     .default([]),
   openEntries: z
     .array(
@@ -194,7 +205,7 @@ const openingBalancesSchema = z.object({
         kind: entryKindSchema,
         description: z.string().trim().min(2).max(180),
         dueDate: isoDateSchema,
-        amountCents: z.number().int().positive(),
+        amountCents: z.number().int().positive().max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS),
         categoryId: z.string().trim().optional().nullable(),
         costCenterId: z.string().trim().optional().nullable(),
         customerId: z.string().trim().optional().nullable(),
@@ -203,14 +214,15 @@ const openingBalancesSchema = z.object({
         notes: z.string().trim().max(400).optional().nullable(),
       }),
     )
+    .max(500)
     .default([]),
 });
 
 const importOpeningInstallmentsSchema = z.object({
   defaultKind: entryKindSchema.default('RECEIVABLE'),
-  rawText: z.string().optional(),
-  fileBase64: z.string().optional(),
-  fileName: z.string().optional(),
+  rawText: z.string().max(SYSTEM_CONSTANTS.MAX_IMPORT_BYTES).optional(),
+  fileBase64: z.string().max(SYSTEM_CONSTANTS.MAX_UPLOAD_BASE64_LENGTH).optional(),
+  fileName: z.string().max(180).optional(),
 });
 
 function normalizeHeaderKey(raw: string): string {
@@ -659,7 +671,7 @@ export function registerFinanceRoutes(app: FastifyInstance, prisma: PrismaClient
             where: {id: current.id},
             data: {
               initialBalanceCents: acc.initialBalanceCents,
-              balanceCents: current.balanceCents + delta,
+              balanceCents: {increment: delta},
               openingBalanceDate,
               ...(acc.name ? {name: acc.name} : {}),
               ...(acc.isDefault !== undefined ? {isDefault: acc.isDefault} : {}),
@@ -830,11 +842,11 @@ export function registerFinanceRoutes(app: FastifyInstance, prisma: PrismaClient
 
       const updatedFrom = await tx.financeAccount.update({
         where: {id: fromAcc.id},
-        data: {balanceCents: fromAcc.balanceCents - data.amountCents},
+        data: {balanceCents: {decrement: data.amountCents}},
       });
       const updatedTo = await tx.financeAccount.update({
         where: {id: toAcc.id},
-        data: {balanceCents: toAcc.balanceCents + data.amountCents},
+        data: {balanceCents: {increment: data.amountCents}},
       });
 
       const outMov = await tx.financeCashMovement.create({
@@ -1045,7 +1057,7 @@ export function registerFinanceRoutes(app: FastifyInstance, prisma: PrismaClient
 
         await tx.financeAccount.update({
           where: {id: acc.id},
-          data: {balanceCents: acc.balanceCents + delta},
+          data: {balanceCents: {increment: delta}},
         });
 
         await tx.financeCashMovement.create({
@@ -1338,7 +1350,7 @@ export function registerFinanceRoutes(app: FastifyInstance, prisma: PrismaClient
     const settledDate = data.settledDate ?? todayIsoDateSP();
     const actor = request.authUser!;
 
-    const outcome = await prisma.$transaction(async (tx) => {
+    const outcome = await runSerializedWriteTx(prisma, async (tx) => {
       const inst = await tx.financeInstallment.findUnique({
         where: {id},
         include: {entry: true},
@@ -1397,6 +1409,30 @@ export function registerFinanceRoutes(app: FastifyInstance, prisma: PrismaClient
       const discountCents = Math.min(principalCents, data.discountCents);
       const totalCents = Math.max(0, principalCents + interestCents + lateFeeCents - discountCents);
 
+      const nextPaidCents = inst.paidCents + principalCents;
+      const isFullyPaid = nextPaidCents >= inst.amountCents;
+
+      const claimedInst = await tx.financeInstallment.updateMany({
+        where: {
+          id: inst.id,
+          paidCents: inst.paidCents,
+          status: {notIn: ['PAID', 'CANCELLED']},
+        },
+        data: {
+          paidCents: nextPaidCents,
+          status: isFullyPaid ? 'PAID' : 'PARTIAL',
+          settledAt: isFullyPaid ? new Date() : null,
+        },
+      });
+      if (claimedInst.count !== 1) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'Esta parcela foi baixada ou alterada simultaneamente.',
+        });
+      }
+      const updatedInstallment = await tx.financeInstallment.findUniqueOrThrow({where: {id: inst.id}});
+
       const settlement = await tx.financeSettlement.create({
         data: {
           installmentId: inst.id,
@@ -1414,24 +1450,12 @@ export function registerFinanceRoutes(app: FastifyInstance, prisma: PrismaClient
         },
       });
 
-      const nextPaidCents = inst.paidCents + principalCents;
-      const isFullyPaid = nextPaidCents >= inst.amountCents;
-
-      const updatedInstallment = await tx.financeInstallment.update({
-        where: {id: inst.id},
-        data: {
-          paidCents: nextPaidCents,
-          status: isFullyPaid ? 'PAID' : 'PARTIAL',
-          settledAt: isFullyPaid ? new Date() : null,
-        },
-      });
-
       const isReceivable = inst.entry.kind === 'RECEIVABLE';
       const balanceDelta = isReceivable ? totalCents : -totalCents;
 
       const updatedAccount = await tx.financeAccount.update({
         where: {id: acc.id},
-        data: {balanceCents: acc.balanceCents + balanceDelta},
+        data: {balanceCents: {increment: balanceDelta}},
       });
 
       const cashMovement = await tx.financeCashMovement.create({
@@ -1492,7 +1516,7 @@ export function registerFinanceRoutes(app: FastifyInstance, prisma: PrismaClient
     const actor = request.authUser!;
     const today = todayIsoDateSP();
 
-    const outcome = await prisma.$transaction(async (tx) => {
+    const outcome = await runSerializedWriteTx(prisma, async (tx) => {
       const settlement = await tx.financeSettlement.findUnique({
         where: {id},
         include: {
@@ -1516,14 +1540,24 @@ export function registerFinanceRoutes(app: FastifyInstance, prisma: PrismaClient
       // Se foi entrada (+) no saldo, estornar subtrai (-). Se foi saída (-), estornar devolve (+).
       const accountDelta = isReceivable ? -settlement.totalCents : settlement.totalCents;
 
-      const updatedSettlement = await tx.financeSettlement.update({
-        where: {id: settlement.id},
+      const claimedRev = await tx.financeSettlement.updateMany({
+        where: {id: settlement.id, reversedAt: null},
         data: {
           reversedAt: new Date(),
           reversalReason: reason,
           reversedByUserId: actor.userId,
           reversedByName: actor.name,
         },
+      });
+      if (claimedRev.count !== 1) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          message: 'Esta baixa já foi estornada anteriormente.',
+          statusCode: 409,
+        });
+      }
+      const updatedSettlement = await tx.financeSettlement.findUniqueOrThrow({
+        where: {id: settlement.id},
       });
 
       const nextPaidCents = Math.max(0, settlement.installment.paidCents - settlement.principalCents);
@@ -1538,7 +1572,7 @@ export function registerFinanceRoutes(app: FastifyInstance, prisma: PrismaClient
 
       const updatedAccount = await tx.financeAccount.update({
         where: {id: settlement.accountId},
-        data: {balanceCents: settlement.account.balanceCents + accountDelta},
+        data: {balanceCents: {increment: accountDelta}},
       });
 
       await tx.financeCashMovement.updateMany({
@@ -1595,26 +1629,45 @@ export function registerFinanceRoutes(app: FastifyInstance, prisma: PrismaClient
   // 10. Cancelar parcela em aberto
   app.post('/api/v1/finance/installments/:id/cancel', {preHandler: canSettle}, async (request, reply) => {
     const {id} = request.params as {id: string};
-    const inst = await prisma.financeInstallment.findUnique({
-      where: {id},
-      include: {entry: true},
-    });
-    if (!inst) {
-      throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Parcela não encontrada.'});
-    }
-    if (inst.paidCents > 0) {
-      throw new AppError({
-        code: ErrorCode.CONFLICT,
-        message: 'Estorne os pagamentos desta parcela antes de cancelar.',
-        statusCode: 409,
+    const actor = request.authUser!;
+
+    const {updated, inst} = await runSerializedWriteTx(prisma, async (tx) => {
+      const found = await tx.financeInstallment.findUnique({
+        where: {id},
+        include: {entry: true},
       });
-    }
-    const updated = await prisma.financeInstallment.update({
-      where: {id},
-      data: {status: 'CANCELLED'},
+      if (!found) {
+        throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Parcela não encontrada.'});
+      }
+      if (found.paidCents > 0) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          message: 'Estorne os pagamentos desta parcela antes de cancelar.',
+          statusCode: 409,
+        });
+      }
+      if (found.status === 'PAID' || found.status === 'CANCELLED') {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          message: 'Esta parcela já está quitada ou cancelada.',
+          statusCode: 409,
+        });
+      }
+      const claimed = await tx.financeInstallment.updateMany({
+        where: {id, paidCents: 0, status: {notIn: ['PAID', 'CANCELLED']}},
+        data: {status: 'CANCELLED'},
+      });
+      if (claimed.count !== 1) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          message: 'Esta parcela foi alterada simultaneamente e não pôde ser cancelada.',
+          statusCode: 409,
+        });
+      }
+      const saved = await tx.financeInstallment.findUniqueOrThrow({where: {id}});
+      return {updated: saved, inst: found};
     });
 
-    const actor = request.authUser!;
     await writeAuditLog(prisma, {
       actorUserId: actor.userId,
       actorName: actor.name,
@@ -1898,7 +1951,7 @@ export function registerFinanceRoutes(app: FastifyInstance, prisma: PrismaClient
 
     const [accounts, periodMovements, openInstallments, openingSetting, costCenters, categories] =
       await Promise.all([
-        prisma.financeAccount.findMany({orderBy: [{isDefault: 'desc'}, {name: 'asc'}]}),
+        prisma.financeAccount.findMany({orderBy: [{isDefault: 'desc'}, {name: 'asc'}], take: 200}),
         prisma.financeCashMovement.findMany({
           where: {
             movementDate: {gte: rangeStart, lte: rangeEnd},
@@ -1910,14 +1963,16 @@ export function registerFinanceRoutes(app: FastifyInstance, prisma: PrismaClient
             costCenter: {select: {id: true, code: true, name: true}},
           },
           orderBy: [{movementDate: 'desc'}, {createdAt: 'desc'}],
+          take: 2000,
         }),
         prisma.financeInstallment.findMany({
           where: {status: {in: ['OPEN', 'PARTIAL']}},
           include: {entry: {select: {kind: true}}},
+          take: 2000,
         }),
         prisma.setting.findUnique({where: {key: 'finance.openingBalanceDate'}}),
-        prisma.financeCostCenter.findMany({where: {active: true}, orderBy: {name: 'asc'}}),
-        prisma.financeCategory.findMany({where: {active: true}, orderBy: {code: 'asc'}}),
+        prisma.financeCostCenter.findMany({where: {active: true}, orderBy: {name: 'asc'}, take: 200}),
+        prisma.financeCategory.findMany({where: {active: true}, orderBy: {code: 'asc'}, take: 300}),
       ]);
 
     const accountNameMap = new Map(accounts.map((a) => [a.id, a.name]));

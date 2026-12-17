@@ -18,3 +18,4 @@
 - [ETAPA 11 — Loja: Caixa (PDV) estilo supermercado para orçamentos, vendas e aluguéis](docs/registro/11-caixa-pdv.md)
 - [ETAPA 12 — Loja: Encomendas e produção sob medida (Kanban, Insumos, Margem Real e PDFs)](docs/registro/12-encomendas-producao.md)
 - [ETAPA 13 — Pix, Maquininhas (SumUp e outras) e Emissão Fiscal (NFC-e / NF-e / NFS-e)](docs/registro/13-pix-maquininhas-fiscal.md)
+- [Endurecimento — Auditoria Interna, Segurança, Concorrência e Desktop](docs/registro/14-endurecimento-seguranca.md)

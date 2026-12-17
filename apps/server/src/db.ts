@@ -1,4 +1,6 @@
 import {PrismaClient} from '@prisma/client';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   ALL_PERMISSION_KEYS,
   INITIAL_CONTRACT_CLAUSES,
@@ -10,7 +12,82 @@ import {
 } from '@zinc/shared';
 import {ensureDataPaths, type DataPaths} from './paths.js';
 
-export const CURRENT_SCHEMA_VERSION = '0012_etapa13_payments_fiscal';
+export type SqlExecutor = Pick<PrismaClient, '$executeRawUnsafe' | '$queryRawUnsafe'>;
+
+export interface DbMigration {
+  id: string;
+  description: string;
+  up: (tx: SqlExecutor) => Promise<void>;
+}
+
+export const DB_MIGRATIONS: ReadonlyArray<DbMigration> = [
+  {
+    id: '0012_etapa13_payments_fiscal',
+    description: 'Estrutura completa consolidada (Etapas 1 a 13)',
+    up: applyBaselineEtapa1To13Migration,
+  },
+  {
+    id: '0013_security_pin_counters',
+    description: 'Contadores e bloqueio separados para PIN na tabela User',
+    up: applyMigration0013PinCounters,
+  },
+  {
+    id: '0014_contract_sign_attempts',
+    description: 'Contador de tentativas de código na assinatura remota de contratos',
+    up: applyMigration0014ContractSignAttempts,
+  },
+  {
+    id: '0015_pos_sale_client_request_id',
+    description: 'Chave de idempotência clientRequestId em PosSale',
+    up: applyMigration0015PosSaleClientRequestId,
+  },
+];
+
+export const CURRENT_SCHEMA_VERSION = DB_MIGRATIONS[DB_MIGRATIONS.length - 1]!.id;
+
+async function applyMigration0013PinCounters(prisma: SqlExecutor): Promise<void> {
+  const userCols = (await prisma.$queryRawUnsafe(`PRAGMA table_info("User");`)) as Array<{
+    name?: string;
+  }>;
+  const colNames = new Set(userCols.map((c) => c.name));
+  if (!colNames.has('pinFailedCount')) {
+    await prisma.$executeRawUnsafe(
+      `ALTER TABLE "User" ADD COLUMN "pinFailedCount" INTEGER NOT NULL DEFAULT 0;`,
+    );
+  }
+  if (!colNames.has('pinLockedUntil')) {
+    await prisma.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN "pinLockedUntil" DATETIME;`);
+  }
+}
+
+async function applyMigration0014ContractSignAttempts(prisma: SqlExecutor): Promise<void> {
+  const cols = (await prisma.$queryRawUnsafe(`PRAGMA table_info("Contract");`)) as Array<{
+    name?: string;
+  }>;
+  const colNames = new Set(cols.map((c) => c.name));
+  if (!colNames.has('signAttempts')) {
+    await prisma.$executeRawUnsafe(
+      `ALTER TABLE "Contract" ADD COLUMN "signAttempts" INTEGER NOT NULL DEFAULT 0;`,
+    );
+  }
+}
+
+async function applyMigration0015PosSaleClientRequestId(prisma: SqlExecutor): Promise<void> {
+  const cols = (await prisma.$queryRawUnsafe(`PRAGMA table_info("PosSale");`)) as Array<{
+    name?: string;
+  }>;
+  const colNames = new Set(cols.map((c) => c.name));
+  if (!colNames.has('clientRequestId')) {
+    await prisma.$executeRawUnsafe(`ALTER TABLE "PosSale" ADD COLUMN "clientRequestId" TEXT;`);
+  }
+  await prisma.$executeRawUnsafe(
+    `CREATE UNIQUE INDEX IF NOT EXISTS "PosSale_clientRequestId_key" ON "PosSale"("clientRequestId");`,
+  );
+}
+
+export interface InitializeDatabaseOptions {
+  extraMigrations?: ReadonlyArray<DbMigration>;
+}
 
 export interface DatabaseContext {
   prisma: PrismaClient;
@@ -46,33 +123,38 @@ const INITIAL_SETTINGS = [
   {key: 'auth.maxFailedAttempts', value: '5', category: 'security', isSensitive: false},
   {key: 'auth.lockoutMinutes', value: '15', category: 'security', isSensitive: false},
   {key: 'auth.sessionHours', value: '12', category: 'security', isSensitive: false},
+  {key: 'audit.retentionDays', value: '730', category: 'security', isSensitive: false},
   {key: 'mail.configured', value: 'false', category: 'mail', isSensitive: false},
   {key: 'rental.provisionalQuoteHoldHours', value: '48', category: 'rental', isSensitive: false},
   {key: 'rental.requireDepositConfirmation', value: 'true', category: 'rental', isSensitive: false},
   {key: 'rental.defaultPrepTurnoverHours', value: '12', category: 'rental', isSensitive: false},
 ];
 
-export async function initializeDatabase(customDataDir?: string): Promise<DatabaseContext> {
-  const paths = ensureDataPaths(customDataDir);
-  const databaseUrl = process.env.DATABASE_URL || `file:${paths.dbFile}`;
+function buildPreMigrationBackupBaseName(targetVersion: string): string {
+  const safeVersion = targetVersion.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  return `pre-migration-${stamp}-${safeVersion}`;
+}
 
-  const prisma = new PrismaClient({
-    datasources: {
-      db: {
-        url: databaseUrl,
-      },
-    },
-  });
+function backupDatabaseBeforeMigration(paths: DataPaths, targetVersion: string): void {
+  if (!fs.existsSync(paths.dbFile)) return;
+  const stat = fs.statSync(paths.dbFile);
+  if (stat.size === 0) return;
 
-  await prisma.$connect();
+  fs.mkdirSync(paths.backupsDir, {recursive: true});
+  const baseName = buildPreMigrationBackupBaseName(targetVersion);
+  const destDb = path.join(paths.backupsDir, `${baseName}.db`);
+  fs.copyFileSync(paths.dbFile, destDb);
 
-  // Ativar modo WAL e chaves estrangeiras no SQLite
-  const walRows = (await prisma.$queryRawUnsafe(
-    'PRAGMA journal_mode = WAL;',
-  )) as Array<{journal_mode?: string}>;
-  await prisma.$executeRawUnsafe('PRAGMA synchronous = NORMAL;');
-  await prisma.$executeRawUnsafe('PRAGMA foreign_keys = ON;');
+  for (const suffix of ['-wal', '-shm']) {
+    const srcSidecar = `${paths.dbFile}${suffix}`;
+    if (fs.existsSync(srcSidecar)) {
+      fs.copyFileSync(srcSidecar, `${destDb}${suffix}`);
+    }
+  }
+}
 
+async function applyBaselineEtapa1To13Migration(prisma: SqlExecutor): Promise<void> {
   // Garantir estrutura completa de forma idempotente (suporta banco novo ou atualização da Etapa 1)
   await prisma.$executeRawUnsafe(`
     CREATE TABLE IF NOT EXISTS "SystemMeta" (
@@ -134,6 +216,17 @@ export async function initializeDatabase(customDataDir?: string): Promise<Databa
       SELECT "id", "legalName", "tradeName", "cnpj", "setupCompleted", "createdAt", "updatedAt"
       FROM "CompanyProfile";
     `);
+    const unmigratedRows = (await prisma.$queryRawUnsafe(`
+      SELECT COUNT(*) AS cnt
+      FROM "CompanyProfile" cp
+      WHERE NOT EXISTS (SELECT 1 FROM "Company" c WHERE c."id" = cp."id");
+    `)) as Array<{cnt?: number | bigint}>;
+    const unmigratedCount = Number(unmigratedRows[0]?.cnt ?? 0);
+    if (unmigratedCount > 0) {
+      throw new Error(
+        `[db-migration] Tabela legada CompanyProfile ainda possui ${unmigratedCount} registro(s) não migrado(s).`,
+      );
+    }
     await prisma.$executeRawUnsafe(`DROP TABLE IF EXISTS "CompanyProfile";`);
   }
 
@@ -230,6 +323,8 @@ export async function initializeDatabase(customDataDir?: string): Promise<Databa
       "mustChangePassword" BOOLEAN NOT NULL DEFAULT false,
       "failedLoginCount" INTEGER NOT NULL DEFAULT 0,
       "lockedUntil" DATETIME,
+      "pinFailedCount" INTEGER NOT NULL DEFAULT 0,
+      "pinLockedUntil" DATETIME,
       "active" BOOLEAN NOT NULL DEFAULT true,
       "lastLoginAt" DATETIME,
       "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1812,6 +1907,7 @@ export async function initializeDatabase(customDataDir?: string): Promise<Databa
       "signTokenHash" TEXT UNIQUE,
       "signCodeHash" TEXT,
       "signTokenExpiresAt" DATETIME,
+      "signAttempts" INTEGER NOT NULL DEFAULT 0,
       "signatureMethod" TEXT,
       "signedAt" DATETIME,
       "signedIp" TEXT,
@@ -1956,6 +2052,7 @@ export async function initializeDatabase(customDataDir?: string): Promise<Databa
     CREATE TABLE IF NOT EXISTS "PosSale" (
       "id" TEXT NOT NULL PRIMARY KEY,
       "code" TEXT NOT NULL UNIQUE,
+      "clientRequestId" TEXT,
       "status" TEXT NOT NULL DEFAULT 'COMPLETED',
       "kind" TEXT NOT NULL DEFAULT 'SALE',
       "sessionId" TEXT,
@@ -1995,6 +2092,9 @@ export async function initializeDatabase(customDataDir?: string): Promise<Databa
       CONSTRAINT "PosSale_financeEntryId_fkey" FOREIGN KEY ("financeEntryId") REFERENCES "FinanceEntry" ("id") ON DELETE SET NULL ON UPDATE CASCADE
     );
   `);
+  await prisma.$executeRawUnsafe(
+    `CREATE UNIQUE INDEX IF NOT EXISTS "PosSale_clientRequestId_key" ON "PosSale"("clientRequestId");`,
+  );
   await prisma.$executeRawUnsafe(
     `CREATE INDEX IF NOT EXISTS "PosSale_sessionId_createdAt_idx" ON "PosSale"("sessionId", "createdAt");`,
   );
@@ -2500,9 +2600,85 @@ export async function initializeDatabase(customDataDir?: string): Promise<Databa
   await prisma.$executeRawUnsafe(
     `CREATE INDEX IF NOT EXISTS "PosSalePayment_terminalId_idx" ON "PosSalePayment"("terminalId");`,
   );
+}
 
-  // Sincronizar catálogo de permissões
-  for (const perm of PERMISSION_CATALOG) {
+export async function initializeDatabase(
+  customDataDir?: string,
+  options?: InitializeDatabaseOptions,
+): Promise<DatabaseContext> {
+  const paths = ensureDataPaths(customDataDir);
+  const databaseUrl = process.env.DATABASE_URL || `file:${paths.dbFile}`;
+
+  const prisma = new PrismaClient({
+    datasources: {
+      db: {
+        url: databaseUrl,
+      },
+    },
+  });
+
+  await prisma.$connect();
+
+  try {
+    // Ativar modo WAL e chaves estrangeiras no SQLite
+    const walRows = (await prisma.$queryRawUnsafe(
+      'PRAGMA journal_mode = WAL;',
+    )) as Array<{journal_mode?: string}>;
+    await prisma.$executeRawUnsafe('PRAGMA synchronous = NORMAL;');
+    await prisma.$executeRawUnsafe('PRAGMA foreign_keys = ON;');
+
+    const preExistingTables = (await prisma.$queryRawUnsafe(
+      `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != '_ZincSchemaMigration';`,
+    )) as Array<{name: string}>;
+
+    await prisma.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS "_ZincSchemaMigration" (
+        "id" TEXT NOT NULL PRIMARY KEY,
+        "appliedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    const appliedRows = (await prisma.$queryRawUnsafe(
+      `SELECT "id" FROM "_ZincSchemaMigration";`,
+    )) as Array<{id: string}>;
+    const appliedSet = new Set(appliedRows.map((r) => r.id));
+
+    const allMigrations: ReadonlyArray<DbMigration> = [
+      ...DB_MIGRATIONS,
+      ...(options?.extraMigrations ?? []),
+    ];
+    const pendingMigrations = allMigrations.filter((m) => !appliedSet.has(m.id));
+
+    if (preExistingTables.length > 0 && pendingMigrations.length > 0) {
+      await prisma.$queryRawUnsafe('PRAGMA wal_checkpoint(PASSIVE);').catch(() => undefined);
+      const targetVersion = pendingMigrations[pendingMigrations.length - 1]!.id;
+      backupDatabaseBeforeMigration(paths, targetVersion);
+    }
+
+    for (const migration of pendingMigrations) {
+      try {
+        await prisma.$transaction(
+          async (tx) => {
+            await migration.up(tx);
+            await tx.$executeRawUnsafe(
+              `INSERT INTO "_ZincSchemaMigration" ("id", "appliedAt") VALUES (?, CURRENT_TIMESTAMP);`,
+              migration.id,
+            );
+          },
+          {maxWait: 10000, timeout: 30000},
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`[db-migration] Falha ao aplicar migração "${migration.id}": ${msg}`, {
+          cause: err,
+        });
+      }
+    }
+
+    const activeVersion = allMigrations[allMigrations.length - 1]?.id ?? CURRENT_SCHEMA_VERSION;
+
+    // Sincronizar catálogo de permissões
+    for (const perm of PERMISSION_CATALOG) {
     await prisma.permission.upsert({
       where: {key: perm.key},
       update: {
@@ -2659,8 +2835,8 @@ export async function initializeDatabase(customDataDir?: string): Promise<Databa
 
   await prisma.systemMeta.upsert({
     where: {key: 'schemaVersion'},
-    update: {value: CURRENT_SCHEMA_VERSION},
-    create: {key: 'schemaVersion', value: CURRENT_SCHEMA_VERSION},
+    update: {value: activeVersion},
+    create: {key: 'schemaVersion', value: activeVersion},
   });
 
   const journalMode = walRows[0]?.journal_mode?.toLowerCase() ?? 'wal';
@@ -2670,4 +2846,8 @@ export async function initializeDatabase(customDataDir?: string): Promise<Databa
     paths,
     journalMode,
   };
+  } catch (error) {
+    await prisma.$disconnect().catch(() => undefined);
+    throw error;
+  }
 }

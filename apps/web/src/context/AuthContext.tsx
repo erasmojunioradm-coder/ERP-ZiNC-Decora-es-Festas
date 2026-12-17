@@ -22,13 +22,11 @@ interface SetupStatusResponse {
   needsSetup: boolean;
   hasCompany: boolean;
   hasOwner: boolean;
-  isDevPreview?: boolean;
 }
 
 interface AuthContextValue {
   isLoading: boolean;
   needsSetup: boolean;
-  isDevPreview: boolean;
   user: AuthUser | null;
   hasPermission: (permissionKey: string) => boolean;
   applySession: (user: AuthUser, sessionToken?: string) => void;
@@ -43,7 +41,6 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({children}: {children: ReactNode}) {
   const [isLoading, setIsLoading] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
-  const [isDevPreview, setIsDevPreview] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
 
   const refreshSession = useCallback(async () => {
@@ -53,7 +50,6 @@ export function AuthProvider({children}: {children: ReactNode}) {
         cache: 'no-store',
       });
       setNeedsSetup(setup.needsSetup);
-      setIsDevPreview(Boolean(setup.isDevPreview));
       if (setup.needsSetup) {
         setUser(null);
         setMemorySessionToken(null);
@@ -80,13 +76,23 @@ export function AuthProvider({children}: {children: ReactNode}) {
     void refreshSession();
   }, [refreshSession]);
 
-  const applySession = useCallback((nextUser: AuthUser, sessionToken?: string) => {
-    if (sessionToken) {
-      setMemorySessionToken(sessionToken);
-    }
-    setNeedsSetup(false);
-    setUser(nextUser);
-  }, []);
+  const applySession = useCallback(
+    (nextUser: AuthUser, sessionToken?: string) => {
+      if (user && user.id !== nextUser.id) {
+        try {
+          localStorage.removeItem('zinc-pos-draft-v1');
+        } catch {
+          // ignore storage errors
+        }
+      }
+      if (sessionToken) {
+        setMemorySessionToken(sessionToken);
+      }
+      setNeedsSetup(false);
+      setUser(nextUser);
+    },
+    [user],
+  );
 
   const updateCurrentUser = useCallback((nextUser: AuthUser) => {
     setUser(nextUser);
@@ -102,6 +108,11 @@ export function AuthProvider({children}: {children: ReactNode}) {
     } catch {
       // Limpar sessão local mesmo se o servidor estiver reiniciando
     } finally {
+      try {
+        localStorage.removeItem('zinc-pos-draft-v1');
+      } catch {
+        // ignore storage errors
+      }
       setMemorySessionToken(null);
       setUser(null);
     }
@@ -121,7 +132,6 @@ export function AuthProvider({children}: {children: ReactNode}) {
       value={{
         isLoading,
         needsSetup,
-        isDevPreview,
         user,
         hasPermission,
         applySession,

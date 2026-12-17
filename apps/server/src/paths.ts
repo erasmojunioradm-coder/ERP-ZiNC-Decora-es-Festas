@@ -10,6 +10,7 @@ export interface DataPaths {
   attachmentsDir: string;
   logsDir: string;
   backupsDir: string;
+  setupTokenFile: string;
 }
 
 export function resolveDefaultDataDir(): string {
@@ -37,6 +38,7 @@ export function ensureDataPaths(customDir?: string): DataPaths {
   const attachmentsDir = path.join(rootDir, 'attachments');
   const logsDir = path.join(rootDir, 'logs');
   const backupsDir = path.join(rootDir, 'backups');
+  const setupTokenFile = path.join(rootDir, '.zinc-setup.token');
 
   for (const dir of [rootDir, dbDir, attachmentsDir, logsDir, backupsDir]) {
     fs.mkdirSync(dir, {recursive: true});
@@ -49,6 +51,7 @@ export function ensureDataPaths(customDir?: string): DataPaths {
     attachmentsDir,
     logsDir,
     backupsDir,
+    setupTokenFile,
   };
 }
 

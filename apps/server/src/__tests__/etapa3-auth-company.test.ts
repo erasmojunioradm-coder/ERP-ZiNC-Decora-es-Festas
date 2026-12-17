@@ -16,7 +16,7 @@ function buildValidSetupPayload() {
       cpf: VALID_CPF_OWNER,
       phone: '(11) 99999-1111',
       password: 'SenhaForte@2026',
-      pin: '1234',
+      pin: '123456',
     },
     company: {
       legalName: 'ZiNC Decorações & Festas LTDA',
@@ -171,7 +171,7 @@ describe('@zinc/server - ETAPA 3 (Empresa única, Login Argon2, Recuperação, P
         cpf: VALID_CPF_USER,
         password: 'CaixaSenha@2026',
         mustChangePassword: false,
-        pin: '4321',
+        pin: '654321',
       },
     });
     expect(createUserRes.statusCode).toBe(201);
@@ -243,7 +243,7 @@ describe('@zinc/server - ETAPA 3 (Empresa única, Login Argon2, Recuperação, P
         email: 'ana@zincdecoracoes.local',
         password: 'SenhaInicial@2026',
         mustChangePassword: false,
-        pin: '7788',
+        pin: '778899',
       },
     });
     const anaId = userRes.json().user.id as string;
@@ -280,7 +280,7 @@ describe('@zinc/server - ETAPA 3 (Empresa única, Login Argon2, Recuperação, P
       method: 'POST',
       url: '/api/v1/auth/pin-switch',
       headers: {authorization: `Bearer ${ownerToken}`},
-      payload: {email: 'ana@zincdecoracoes.local', pin: '7788'},
+      payload: {email: 'ana@zincdecoracoes.local', pin: '778899'},
     });
     expect(pinSwitch.statusCode).toBe(200);
     expect(pinSwitch.json().user.email).toBe('ana@zincdecoracoes.local');

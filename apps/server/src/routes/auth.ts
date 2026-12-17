@@ -9,6 +9,7 @@ import {
   stripDocument,
 } from '@zinc/shared';
 import {z} from 'zod';
+import type {DataPaths} from '../paths.js';
 import {writeAuditLog} from '../security/audit.js';
 import {
   clearSessionCookie,
@@ -18,12 +19,17 @@ import {
   serializeActor,
   setSessionCookie,
 } from '../security/auth-middleware.js';
+import * as securityCrypto from '../security/crypto.js';
 import {
   generateOpaqueToken,
+  getDummyPasswordHash,
   hashSecret,
   hashToken,
   verifySecret,
 } from '../security/crypto.js';
+import {isLoopbackIp} from '../security/origin.js';
+import {computeProgressiveLockMinutes, MemoryRateLimiter} from '../security/rate-limit.js';
+import {clearSetupToken, verifySetupToken} from '../security/setup-token.js';
 
 function validateDataImageUrl(val: string | null | undefined): boolean {
   if (!val) return true;
@@ -41,7 +47,7 @@ const setupCompleteSchema = z.object({
     pin: z
       .string()
       .trim()
-      .regex(/^\d{4,6}$/, 'O PIN do PDV deve ter entre 4 e 6 dígitos numéricos.')
+      .regex(/^\d{6,8}$/, 'O PIN do PDV deve ter entre 6 e 8 dígitos numéricos.')
       .optional()
       .or(z.literal('')),
   }),
@@ -93,7 +99,7 @@ const changePasswordSchema = z.object({
 
 const pinSwitchSchema = z.object({
   email: z.string().trim().email('Informe o e-mail do operador.').toLowerCase(),
-  pin: z.string().trim().regex(/^\d{4,6}$/, 'O PIN deve conter de 4 a 6 números.'),
+  pin: z.string().trim().regex(/^\d{4,8}$/, 'O PIN deve conter de 4 a 8 números.'),
 });
 
 const forgotPasswordSchema = z.object({
@@ -110,13 +116,18 @@ const profilePatchSchema = z.object({
   cpf: z.string().trim().optional().nullable(),
   phone: z.string().trim().optional().nullable(),
   avatarDataUrl: z.string().optional().nullable(),
+  currentPassword: z.string().optional(),
   pin: z
     .string()
     .trim()
-    .regex(/^\d{4,6}$/, 'O PIN do PDV deve ter de 4 a 6 dígitos numéricos.')
+    .regex(/^\d{6,8}$/, 'O PIN do PDV deve ter entre 6 e 8 dígitos numéricos.')
     .optional()
     .or(z.literal('')),
   clearPin: z.boolean().optional(),
+});
+
+const localUnlockSchema = z.object({
+  email: z.string().trim().email('Informe um e-mail válido.').toLowerCase(),
 });
 
 function parseSettingInt(value: string | undefined, fallback: number): number {
@@ -124,7 +135,73 @@ function parseSettingInt(value: string | undefined, fallback: number): number {
   return Number.isFinite(num) && num > 0 ? Math.floor(num) : fallback;
 }
 
-export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): void {
+export function registerAuthRoutes(
+  app: FastifyInstance,
+  prisma: PrismaClient,
+  paths?: DataPaths,
+): void {
+  const setupRateLimiter = new MemoryRateLimiter({
+    maxAttempts: 15,
+    windowMs: 15 * 60 * 1000,
+    maxEntries: 2000,
+  });
+  const loginIpRateLimiter = new MemoryRateLimiter({
+    maxAttempts: 30,
+    windowMs: 5 * 60 * 1000,
+    maxEntries: 5000,
+  });
+  const unknownLoginAuditLimiter = new MemoryRateLimiter({
+    maxAttempts: 3,
+    windowMs: 60 * 1000,
+    maxEntries: 2000,
+  });
+  const pinSessionRateLimiter = new MemoryRateLimiter({
+    maxAttempts: 10,
+    windowMs: 60 * 60 * 1000,
+    maxEntries: 5000,
+  });
+  const localUnlockRateLimiter = new MemoryRateLimiter({
+    maxAttempts: 10,
+    windowMs: 5 * 60 * 1000,
+    maxEntries: 500,
+  });
+  const forgotPasswordIpLimiter = new MemoryRateLimiter({
+    maxAttempts: 10,
+    windowMs: 15 * 60 * 1000,
+    maxEntries: 5000,
+  });
+  const forgotPasswordEmailLimiter = new MemoryRateLimiter({
+    maxAttempts: 5,
+    windowMs: 15 * 60 * 1000,
+    maxEntries: 5000,
+  });
+  const resetPasswordIpLimiter = new MemoryRateLimiter({
+    maxAttempts: 15,
+    windowMs: 15 * 60 * 1000,
+    maxEntries: 5000,
+  });
+
+  setupRateLimiter.startCleanupInterval(5 * 60 * 1000);
+  loginIpRateLimiter.startCleanupInterval(5 * 60 * 1000);
+  unknownLoginAuditLimiter.startCleanupInterval(5 * 60 * 1000);
+  pinSessionRateLimiter.startCleanupInterval(5 * 60 * 1000);
+  localUnlockRateLimiter.startCleanupInterval(5 * 60 * 1000);
+  forgotPasswordIpLimiter.startCleanupInterval(5 * 60 * 1000);
+  forgotPasswordEmailLimiter.startCleanupInterval(5 * 60 * 1000);
+  resetPasswordIpLimiter.startCleanupInterval(5 * 60 * 1000);
+  void getDummyPasswordHash();
+
+  app.addHook('onClose', async () => {
+    setupRateLimiter.stopCleanupInterval();
+    loginIpRateLimiter.stopCleanupInterval();
+    unknownLoginAuditLimiter.stopCleanupInterval();
+    pinSessionRateLimiter.stopCleanupInterval();
+    localUnlockRateLimiter.stopCleanupInterval();
+    forgotPasswordIpLimiter.stopCleanupInterval();
+    forgotPasswordEmailLimiter.stopCleanupInterval();
+    resetPasswordIpLimiter.stopCleanupInterval();
+  });
+
   app.get('/api/v1/setup/status', async (_request, reply) => {
     const [company, ownerCount] = await Promise.all([
       prisma.company.findUnique({where: {id: 'zinc-loja-unica'}}),
@@ -133,18 +210,57 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
 
     const hasCompany = Boolean(company?.setupCompleted);
     const hasOwner = ownerCount > 0;
-    const isDevPreview =
-      process.env.ZINC_PACKAGED !== '1' &&
-      (process.env.NODE_ENV !== 'production' || Boolean(process.env.APP_URL));
     return reply.status(200).send({
       needsSetup: !hasCompany || !hasOwner,
       hasCompany,
       hasOwner,
-      isDevPreview,
     });
   });
 
   app.post('/api/v1/setup/complete', async (request, reply) => {
+    const rateDecision = setupRateLimiter.consume(request.ip || 'unknown');
+    if (!rateDecision.allowed) {
+      throw new AppError({
+        code: ErrorCode.RATE_LIMITED,
+        message: `Muitas tentativas de configuração inicial. Aguarde ${rateDecision.retryAfterSeconds}s e tente novamente.`,
+        statusCode: 429,
+      });
+    }
+
+    const existingCompany = await prisma.company.findUnique({
+      where: {id: 'zinc-loja-unica'},
+    });
+    const existingOwners = await prisma.user.count({where: {isOwner: true}});
+
+    if (existingCompany?.setupCompleted && existingOwners > 0) {
+      throw new AppError({
+        code: ErrorCode.CONFLICT,
+        message: 'O assistente de primeira configuração já foi concluído para esta instalação.',
+        statusCode: 409,
+      });
+    }
+
+    const setupTokenHeader = request.headers['x-zinc-setup-token'];
+    const providedSetupToken =
+      typeof setupTokenHeader === 'string'
+        ? setupTokenHeader
+        : Array.isArray(setupTokenHeader)
+          ? setupTokenHeader[0]
+          : undefined;
+    const allowedByLoopback = isLoopbackIp(request.ip);
+    const allowedByToken =
+      Boolean(paths?.setupTokenFile) &&
+      verifySetupToken(paths!.setupTokenFile, providedSetupToken);
+
+    if (!allowedByLoopback && !allowedByToken) {
+      throw new AppError({
+        code: ErrorCode.FORBIDDEN,
+        message:
+          'A primeira configuração só pode ser concluída no computador do Servidor (127.0.0.1) ou informando o token de instalação válido no cabeçalho X-Zinc-Setup-Token.',
+        statusCode: 403,
+      });
+    }
+
     const parsed = setupCompleteSchema.safeParse(request.body);
     if (!parsed.success) {
       throw new AppError({
@@ -178,19 +294,6 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
       throw new AppError({
         code: ErrorCode.VALIDATION_ERROR,
         message: 'A imagem do logotipo é inválida ou ultrapassa o limite permitido.',
-      });
-    }
-
-    const existingCompany = await prisma.company.findUnique({
-      where: {id: 'zinc-loja-unica'},
-    });
-    const existingOwners = await prisma.user.count({where: {isOwner: true}});
-
-    if (existingCompany?.setupCompleted && existingOwners > 0) {
-      throw new AppError({
-        code: ErrorCode.CONFLICT,
-        message: 'O assistente de primeira configuração já foi concluído para esta instalação.',
-        statusCode: 409,
       });
     }
 
@@ -345,6 +448,10 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
       requestId: request.id,
     });
 
+    if (paths?.setupTokenFile) {
+      clearSetupToken(paths.setupTokenFile);
+    }
+
     setSessionCookie(request, reply, rawSessionToken, expiresAt);
 
     const permissions = computeEffectivePermissions({
@@ -376,6 +483,15 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
   });
 
   app.post('/api/v1/auth/login', async (request, reply) => {
+    const ipDecision = loginIpRateLimiter.consume(request.ip || 'unknown');
+    if (!ipDecision.allowed) {
+      throw new AppError({
+        code: ErrorCode.RATE_LIMITED,
+        message: `Muitas tentativas de login a partir deste endereço. Aguarde ${ipDecision.retryAfterSeconds}s e tente novamente.`,
+        statusCode: 429,
+      });
+    }
+
     const parsed = loginSchema.safeParse(request.body);
     if (!parsed.success) {
       throw new AppError({
@@ -402,14 +518,18 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
     });
 
     if (!user || !user.active || !user.role.active) {
-      await writeAuditLog(prisma, {
-        actorName: email,
-        action: 'AUTH_LOGIN_FAILED',
-        entityType: 'Session',
-        summary: `Tentativa de login com e-mail não encontrado ou conta inativa (${email}).`,
-        ipAddress: request.ip,
-        requestId: request.id,
-      });
+      const dummyHash = await getDummyPasswordHash();
+      await verifySecret(dummyHash, password);
+      if (unknownLoginAuditLimiter.consume(request.ip || 'unknown').allowed) {
+        await writeAuditLog(prisma, {
+          actorName: email,
+          action: 'AUTH_LOGIN_FAILED',
+          entityType: 'Session',
+          summary: `Tentativa de login com e-mail não encontrado ou conta inativa (${email}).`,
+          ipAddress: request.ip,
+          requestId: request.id,
+        });
+      }
       throw new AppError({
         code: ErrorCode.UNAUTHORIZED,
         message: 'E-mail ou senha inválidos.',
@@ -432,17 +552,28 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
 
     const passwordValid = await verifySecret(user.passwordHash, password);
     if (!passwordValid) {
-      const nextCount = user.failedLoginCount + 1;
-      const shouldLock = nextCount >= maxAttempts;
-      const lockedUntil = shouldLock ? new Date(Date.now() + lockoutMinutes * 60 * 1000) : null;
-
-      await prisma.user.update({
+      const incremented = await prisma.user.update({
         where: {id: user.id},
         data: {
-          failedLoginCount: shouldLock ? 0 : nextCount,
-          lockedUntil,
+          failedLoginCount: {increment: 1},
         },
+        select: {failedLoginCount: true},
       });
+      const nextCount = incremented.failedLoginCount;
+      const shouldLock = nextCount >= maxAttempts;
+      const appliedLockMinutes = shouldLock
+        ? computeProgressiveLockMinutes(nextCount, maxAttempts, lockoutMinutes)
+        : 0;
+      const lockedUntil = shouldLock
+        ? new Date(Date.now() + appliedLockMinutes * 60 * 1000)
+        : null;
+
+      if (lockedUntil) {
+        await prisma.user.updateMany({
+          where: {id: user.id, failedLoginCount: nextCount},
+          data: {lockedUntil},
+        });
+      }
 
       await writeAuditLog(prisma, {
         actorUserId: user.id,
@@ -452,7 +583,7 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
         entityType: 'User',
         entityId: user.id,
         summary: shouldLock
-          ? `Conta de ${user.name} bloqueada temporariamente por ${lockoutMinutes} minutos após ${maxAttempts} falhas de senha.`
+          ? `Conta de ${user.name} bloqueada temporariamente por ${appliedLockMinutes} minuto(s) após ${nextCount} falha(s) de senha.`
           : `Falha de login (${nextCount}/${maxAttempts}) para ${user.email}.`,
         ipAddress: request.ip,
         requestId: request.id,
@@ -461,7 +592,7 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
       if (shouldLock) {
         throw new AppError({
           code: ErrorCode.ACCOUNT_LOCKED,
-          message: `Muitas tentativas incorretas. Conta bloqueada por ${lockoutMinutes} minutos.`,
+          message: `Muitas tentativas incorretas. Conta bloqueada por ${appliedLockMinutes} minuto(s).`,
           statusCode: 423,
         });
       }
@@ -538,6 +669,67 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
     });
   });
 
+  // Desbloqueio local emergencial (exclusivo em loopback no computador Servidor)
+  app.post('/api/v1/auth/unlock-account-local', async (request, reply) => {
+    if (!isLoopbackIp(request.ip)) {
+      throw new AppError({
+        code: ErrorCode.FORBIDDEN,
+        statusCode: 403,
+        message: 'O desbloqueio emergencial só pode ser executado localmente no computador do Servidor.',
+      });
+    }
+
+    const rateDecision = localUnlockRateLimiter.consume(request.ip || '127.0.0.1');
+    if (!rateDecision.allowed) {
+      throw new AppError({
+        code: ErrorCode.RATE_LIMITED,
+        statusCode: 429,
+        message: `Muitas tentativas de desbloqueio local. Aguarde ${rateDecision.retryAfterSeconds}s.`,
+      });
+    }
+
+    const parsed = localUnlockSchema.safeParse(request.body);
+    if (!parsed.success) {
+      throw new AppError({
+        code: ErrorCode.VALIDATION_ERROR,
+        message: parsed.error.issues[0]?.message ?? 'Informe o e-mail da conta para desbloquear.',
+      });
+    }
+
+    const target = await prisma.user.findUnique({
+      where: {email: parsed.data.email},
+      include: {role: true},
+    });
+
+    if (target) {
+      await prisma.user.update({
+        where: {id: target.id},
+        data: {
+          failedLoginCount: 0,
+          lockedUntil: null,
+          pinFailedCount: 0,
+          pinLockedUntil: null,
+        },
+      });
+      await writeAuditLog(prisma, {
+        actorUserId: target.id,
+        actorName: target.name,
+        actorRole: target.role.name,
+        action: 'AUTH_ACCOUNT_UNLOCKED_LOCAL',
+        entityType: 'User',
+        entityId: target.id,
+        summary: `Bloqueio temporário de login e PIN limpo localmente em loopback para ${target.email}.`,
+        ipAddress: request.ip,
+        requestId: request.id,
+      });
+    }
+
+    return reply.status(200).send({
+      ok: true,
+      message: 'Se a conta existir neste servidor, o bloqueio temporário foi removido.',
+    });
+  });
+
   app.post('/api/v1/auth/logout', async (request, reply) => {
     const actor = await resolveActorFromRequest(prisma, request).catch(() => null);
     if (actor) {
@@ -603,14 +795,27 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
         });
       }
 
-      const newHash = await hashSecret(parsed.data.newPassword);
-      await prisma.user.update({
-        where: {id: user.id},
-        data: {
-          passwordHash: newHash,
-          mustChangePassword: false,
-        },
-      });
+      const newHash = await securityCrypto.hashSecret(parsed.data.newPassword);
+      const now = new Date();
+      await prisma.$transaction([
+        prisma.user.update({
+          where: {id: user.id},
+          data: {
+            passwordHash: newHash,
+            mustChangePassword: false,
+            failedLoginCount: 0,
+            lockedUntil: null,
+          },
+        }),
+        prisma.session.updateMany({
+          where: {
+            userId: user.id,
+            id: {not: actor.sessionId},
+            revokedAt: null,
+          },
+          data: {revokedAt: now},
+        }),
+      ]);
 
       await writeAuditLog(prisma, {
         actorUserId: actor.userId,
@@ -632,6 +837,16 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
     '/api/v1/auth/pin-switch',
     {preHandler: requireAuth(prisma)},
     async (request, reply) => {
+      const currentActor = request.authUser!;
+      const sessionPinDecision = pinSessionRateLimiter.consume(currentActor.sessionId);
+      if (!sessionPinDecision.allowed) {
+        throw new AppError({
+          code: ErrorCode.RATE_LIMITED,
+          statusCode: 429,
+          message: `Limite de tentativas de troca por PIN nesta sessão excedido. Aguarde ${sessionPinDecision.retryAfterSeconds}s ou entre com e-mail e senha.`,
+        });
+      }
+
       const parsed = pinSwitchSchema.safeParse(request.body);
       if (!parsed.success) {
         throw new AppError({
@@ -640,7 +855,6 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
         });
       }
 
-      const currentActor = request.authUser!;
       const target = await prisma.user.findUnique({
         where: {email: parsed.data.email},
         include: {
@@ -653,6 +867,32 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
         throw new AppError({
           code: ErrorCode.UNAUTHORIZED,
           message: 'Operador não encontrado ou inativo.',
+        });
+      }
+
+      const permissions = computeEffectivePermissions({
+        isOwner: target.isOwner,
+        rolePermissionKeys: target.role.permissions.map((p) => p.permissionKey),
+        overrides: target.permissionOverrides,
+      }).filter((p) => !p.startsWith('admin:'));
+
+      const rawEffective = computeEffectivePermissions({
+        isOwner: target.isOwner,
+        rolePermissionKeys: target.role.permissions.map((p) => p.permissionKey),
+        overrides: target.permissionOverrides,
+      });
+
+      if (
+        target.isOwner ||
+        target.role.code === 'DONO' ||
+        target.role.isAdminAreaAllowed ||
+        rawEffective.some((p) => p.startsWith('admin:'))
+      ) {
+        throw new AppError({
+          code: ErrorCode.FORBIDDEN,
+          statusCode: 403,
+          message:
+            'A troca rápida por PIN no balcão não é permitida para o Dono nem para perfis administrativos. Entre com e-mail e senha.',
         });
       }
 
@@ -670,10 +910,11 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
         });
       }
 
-      if (target.lockedUntil && target.lockedUntil > new Date()) {
+      const now = new Date();
+      if (target.pinLockedUntil && target.pinLockedUntil > now) {
         throw new AppError({
           code: ErrorCode.ACCOUNT_LOCKED,
-          message: 'Operador temporariamente bloqueado. Aguarde ou solicite desbloqueio ao Dono.',
+          message: 'PIN deste operador temporariamente bloqueado. Aguarde ou entre com e-mail e senha.',
           statusCode: 423,
         });
       }
@@ -688,17 +929,28 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
 
       const pinOk = await verifySecret(target.pinHash, parsed.data.pin);
       if (!pinOk) {
-        const nextCount = target.failedLoginCount + 1;
-        const shouldLock = nextCount >= maxAttempts;
-        const lockedUntil = shouldLock ? new Date(Date.now() + lockoutMinutes * 60 * 1000) : null;
-
-        await prisma.user.update({
+        const incremented = await prisma.user.update({
           where: {id: target.id},
           data: {
-            failedLoginCount: shouldLock ? 0 : nextCount,
-            lockedUntil,
+            pinFailedCount: {increment: 1},
           },
+          select: {pinFailedCount: true},
         });
+        const nextCount = incremented.pinFailedCount;
+        const shouldLock = nextCount >= maxAttempts;
+        const appliedLockMinutes = shouldLock
+          ? computeProgressiveLockMinutes(nextCount, maxAttempts, lockoutMinutes)
+          : 0;
+        const pinLockedUntil = shouldLock
+          ? new Date(Date.now() + appliedLockMinutes * 60 * 1000)
+          : null;
+
+        if (pinLockedUntil) {
+          await prisma.user.updateMany({
+            where: {id: target.id, pinFailedCount: nextCount},
+            data: {pinLockedUntil},
+          });
+        }
 
         await writeAuditLog(prisma, {
           actorUserId: currentActor.userId,
@@ -708,7 +960,7 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
           entityType: 'User',
           entityId: target.id,
           summary: shouldLock
-            ? `Operador ${target.email} bloqueado por ${lockoutMinutes} minutos após ${maxAttempts} falhas de PIN no PDV.`
+            ? `PIN do operador ${target.email} bloqueado por ${appliedLockMinutes} minuto(s) após ${nextCount} falha(s) no PDV.`
             : `Tentativa de troca de operador no PDV falhou para ${target.email} (PIN incorreto ${nextCount}/${maxAttempts}).`,
           ipAddress: request.ip,
           requestId: request.id,
@@ -717,7 +969,7 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
         if (shouldLock) {
           throw new AppError({
             code: ErrorCode.ACCOUNT_LOCKED,
-            message: `Muitas tentativas incorretas de PIN. Operador bloqueado por ${lockoutMinutes} minutos.`,
+            message: `Muitas tentativas incorretas de PIN. PIN bloqueado por ${appliedLockMinutes} minuto(s).`,
             statusCode: 423,
           });
         }
@@ -730,15 +982,14 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
 
       const rawSessionToken = generateOpaqueToken(32);
       const tokenHash = hashToken(rawSessionToken);
-      const now = new Date();
       const expiresAt = new Date(now.getTime() + sessionHours * 60 * 60 * 1000);
 
       await prisma.$transaction([
         prisma.user.update({
           where: {id: target.id},
           data: {
-            failedLoginCount: 0,
-            lockedUntil: null,
+            pinFailedCount: 0,
+            pinLockedUntil: null,
             lastLoginAt: now,
           },
         }),
@@ -771,12 +1022,6 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
 
       setSessionCookie(request, reply, rawSessionToken, expiresAt);
 
-      const permissions = computeEffectivePermissions({
-        isOwner: target.isOwner,
-        rolePermissionKeys: target.role.permissions.map((p) => p.permissionKey),
-        overrides: target.permissionOverrides,
-      });
-
       return reply.status(200).send({
         sessionToken: rawSessionToken,
         user: {
@@ -786,13 +1031,13 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
           cpf: target.cpf,
           phone: target.phone,
           avatarDataUrl: target.avatarDataUrl,
-          isOwner: target.isOwner,
+          isOwner: false,
           mustChangePassword: target.mustChangePassword,
           hasPin: true,
           roleId: target.roleId,
           roleCode: target.role.code,
           roleName: target.role.name,
-          isAdminAreaAllowed: target.isOwner || target.role.isAdminAreaAllowed,
+          isAdminAreaAllowed: false,
           permissions,
         },
       });
@@ -800,11 +1045,29 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
   );
 
   app.post('/api/v1/auth/forgot-password', async (request, reply) => {
+    const ipDecision = forgotPasswordIpLimiter.consume(request.ip || 'unknown');
+    if (!ipDecision.allowed) {
+      throw new AppError({
+        code: ErrorCode.RATE_LIMITED,
+        statusCode: 429,
+        message: `Muitas solicitações de recuperação de senha. Aguarde ${ipDecision.retryAfterSeconds}s e tente novamente.`,
+      });
+    }
+
     const parsed = forgotPasswordSchema.safeParse(request.body);
     if (!parsed.success) {
       throw new AppError({
         code: ErrorCode.VALIDATION_ERROR,
         message: parsed.error.issues[0]?.message ?? 'Informe um e-mail válido.',
+      });
+    }
+
+    const emailDecision = forgotPasswordEmailLimiter.consume(parsed.data.email);
+    if (!emailDecision.allowed) {
+      throw new AppError({
+        code: ErrorCode.RATE_LIMITED,
+        statusCode: 429,
+        message: `Limite de solicitações de recuperação atingido para este e-mail. Aguarde ${emailDecision.retryAfterSeconds}s.`,
       });
     }
 
@@ -853,6 +1116,15 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
   });
 
   app.post('/api/v1/auth/reset-password', async (request, reply) => {
+    const ipDecision = resetPasswordIpLimiter.consume(request.ip || 'unknown');
+    if (!ipDecision.allowed) {
+      throw new AppError({
+        code: ErrorCode.RATE_LIMITED,
+        statusCode: 429,
+        message: `Muitas tentativas de redefinição de senha. Aguarde ${ipDecision.retryAfterSeconds}s e tente novamente.`,
+      });
+    }
+
     const parsed = resetPasswordSchema.safeParse(request.body);
     if (!parsed.success) {
       throw new AppError({
@@ -861,9 +1133,22 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
       });
     }
 
+    // Valida o token ANTES de calcular o hash Argon2 (custo de 64 MB por tentativa)
     const tokenHash = hashToken(parsed.data.token.trim());
-    const newPasswordHash = await hashSecret(parsed.data.newPassword);
     const now = new Date();
+    const precheckToken = await prisma.passwordResetToken.findUnique({
+      where: {tokenHash},
+      select: {id: true, usedAt: true, expiresAt: true},
+    });
+    if (!precheckToken || precheckToken.usedAt || precheckToken.expiresAt <= now) {
+      throw new AppError({
+        code: ErrorCode.UNAUTHORIZED,
+        message: 'Código de recuperação inválido, já utilizado ou expirado.',
+        statusCode: 401,
+      });
+    }
+
+    const newPasswordHash = await securityCrypto.hashSecret(parsed.data.newPassword);
 
     const targetUser = await prisma.$transaction(async (tx) => {
       const tokenRow = await tx.passwordResetToken.findUnique({
@@ -901,6 +1186,8 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
           mustChangePassword: false,
           failedLoginCount: 0,
           lockedUntil: null,
+          pinFailedCount: 0,
+          pinLockedUntil: null,
         },
       });
 
@@ -965,17 +1252,44 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
         throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Usuário não encontrado.'});
       }
 
+      const wantsPinChange = Boolean(data.clearPin) || Boolean(data.pin && data.pin.trim());
+      if (wantsPinChange) {
+        if (!data.currentPassword) {
+          throw new AppError({
+            code: ErrorCode.VALIDATION_ERROR,
+            statusCode: 422,
+            message: 'Informe sua senha atual para definir, alterar ou remover o PIN do PDV.',
+          });
+        }
+        const passwordOk = await verifySecret(beforeUser.passwordHash, data.currentPassword);
+        if (!passwordOk) {
+          throw new AppError({
+            code: ErrorCode.UNAUTHORIZED,
+            statusCode: 401,
+            message: 'Senha atual incorreta. O PIN do PDV não foi alterado.',
+          });
+        }
+      }
+
       let nextPinHash = beforeUser.pinHash;
       if (data.clearPin) {
         nextPinHash = null;
-      } else if (data.pin) {
-        nextPinHash = await hashSecret(data.pin);
+      } else if (data.pin && data.pin.trim()) {
+        nextPinHash = await securityCrypto.hashSecret(data.pin.trim());
       }
 
       const normalizedCpf =
-        data.cpf && data.cpf.trim()
-          ? formatCpfOrCnpj(stripDocument(data.cpf))
-          : null;
+        data.cpf === undefined
+          ? beforeUser.cpf
+          : data.cpf && data.cpf.trim()
+            ? formatCpfOrCnpj(stripDocument(data.cpf))
+            : null;
+      const normalizedPhone =
+        data.phone === undefined
+          ? beforeUser.phone
+          : data.phone && data.phone.trim()
+            ? data.phone.trim()
+            : null;
 
       // Atualiza SOMENTE campos pessoais não privilegiados (nunca roleId, isOwner ou active)
       const updated = await prisma.user.update({
@@ -983,7 +1297,7 @@ export function registerAuthRoutes(app: FastifyInstance, prisma: PrismaClient): 
         data: {
           name: data.name,
           cpf: normalizedCpf,
-          phone: data.phone || null,
+          phone: normalizedPhone,
           avatarDataUrl:
             data.avatarDataUrl !== undefined ? data.avatarDataUrl : beforeUser.avatarDataUrl,
           pinHash: nextPinHash,

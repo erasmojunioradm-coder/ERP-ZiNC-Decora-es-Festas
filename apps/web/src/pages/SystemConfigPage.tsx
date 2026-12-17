@@ -288,21 +288,23 @@ export function SystemConfigPage({
     setTestingRemote(true);
     setConnectionResult(null);
     try {
-      if (window.zincDesktop?.isElectron) {
-        const res = await window.zincDesktop.testClientConnection(remoteAddress);
-        setConnectionResult({ok: res.ok, message: res.message});
+      const rawAddr = remoteAddress.trim().replace(/\/+$/, '');
+      const targetBase = /^https?:\/\//i.test(rawAddr) ? rawAddr : `http://${rawAddr}`;
+      const clean = rawAddr.replace(/^https?:\/\//i, '');
+      const resp = await fetch(`${targetBase}/health`, {cache: 'no-store'});
+      if (!resp.ok) {
+        setConnectionResult({
+          ok: false,
+          message: `Servidor em ${clean} respondeu com HTTP ${resp.status}.`,
+        });
       } else {
-        const rawAddr = remoteAddress.trim().replace(/\/+$/, '');
-        const targetBase = /^https?:\/\//i.test(rawAddr) ? rawAddr : `http://${rawAddr}`;
-        const clean = rawAddr.replace(/^https?:\/\//i, '');
-        const resp = await fetch(`${targetBase}/health`, {cache: 'no-store'});
-        if (!resp.ok) {
+        const data = (await resp.json()) as HealthResponse;
+        if (data.service !== 'zinc-server') {
           setConnectionResult({
             ok: false,
-            message: `Servidor em ${clean} respondeu com HTTP ${resp.status}.`,
+            message: `O endereço ${clean} respondeu, mas não é um servidor da ZiNC Decorações & Festas.`,
           });
         } else {
-          const data = (await resp.json()) as HealthResponse;
           setConnectionResult({
             ok: true,
             message: `Conectado a ${data.companyName} (v${data.version}, esquema ${data.schemaVersion}).`,

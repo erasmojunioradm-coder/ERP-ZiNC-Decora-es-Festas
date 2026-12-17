@@ -80,6 +80,8 @@ import {
   parsePercentToBps,
   parsePosScanInput,
   parseXlsxBytes,
+  isSensitiveKeyName,
+  sanitizeDiagnosticData,
   sanitizeDiagnosticText,
   sanitizeRequestBodyForDiagnostic,
   shiftIsoDateDays,
@@ -1296,6 +1298,52 @@ describe('@zinc/shared - ETAPA 13 (Pix BR Code, QR V1-V10, Maquininhas MDR e Fis
     });
     expect(new TextDecoder().decode(danfePdf.slice(0, 8))).toBe('%PDF-1.4');
     expect(new TextDecoder('latin1').decode(danfePdf)).toContain('NFD-000001');
+  });
+});
+
+describe('@zinc/shared - Tarefa 11 proteção coerente de chaves sensíveis', () => {
+  it('protege palavras/compostos sensíveis em camelCase, snake_case e kebab-case sem falsos positivos', () => {
+    for (const sensitive of [
+      'accessToken',
+      'apiKey',
+      'api_key',
+      'x-api-key',
+      'resetCode',
+      'clientSecret',
+      'confirmationCode',
+      'cardNumber',
+      'cscToken',
+      'userPin',
+      'credential',
+      'cvv',
+      'cvc',
+      'authorization',
+      'cookie',
+    ]) {
+      expect(isSensitiveKeyName(sensitive)).toBe(true);
+    }
+
+    for (const safe of ['name', 'code', 'productCode', 'mapping', 'shipping', 'opinion']) {
+      expect(isSensitiveKeyName(safe)).toBe(false);
+    }
+
+    const sanitized = sanitizeDiagnosticData({
+      name: 'Balão 260',
+      code: 'BAL-260',
+      mapping: {pin: '1234', field: 'sku'},
+      accessToken: 'abc',
+      apiKey: 'xyz',
+      resetCode: 'ZINC-1111-2222',
+      clientSecret: 'sec',
+    }) as Record<string, unknown>;
+
+    expect(sanitized.name).toBe('Balão 260');
+    expect(sanitized.code).toBe('BAL-260');
+    expect(sanitized.mapping).toEqual({pin: '[PROTEGIDO]', field: 'sku'});
+    expect(sanitized.accessToken).toBe('[PROTEGIDO]');
+    expect(sanitized.apiKey).toBe('[PROTEGIDO]');
+    expect(sanitized.resetCode).toBe('[PROTEGIDO]');
+    expect(sanitized.clientSecret).toBe('[PROTEGIDO]');
   });
 });
 

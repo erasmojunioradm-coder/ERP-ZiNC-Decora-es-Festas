@@ -11,19 +11,20 @@ import {
   normalizePhoneDigits,
   parseBRLToCents,
   stripDocument,
+  SYSTEM_CONSTANTS,
 } from '@zinc/shared';
 import {z} from 'zod';
 import {writeAuditLog} from '../security/audit.js';
 import {requireAuth, requirePermission} from '../security/auth-middleware.js';
 
 const customerEmailInputSchema = z.object({
-  email: z.string().trim().email('E-mail do cliente inválido.').toLowerCase(),
+  email: z.string().trim().max(160).email('E-mail do cliente inválido.').toLowerCase(),
   label: z.string().trim().max(40).optional().nullable(),
   isPrimary: z.boolean().optional(),
 });
 
 const customerPhoneInputSchema = z.object({
-  phone: z.string().trim().min(8, 'Informe um telefone válido (mínimo 8 dígitos).'),
+  phone: z.string().trim().min(8, 'Informe um telefone válido (mínimo 8 dígitos).').max(30),
   label: z.string().trim().max(40).optional().nullable(),
   isWhatsapp: z.boolean().optional(),
   isPrimary: z.boolean().optional(),
@@ -34,11 +35,11 @@ const customerAddressInputSchema = z.object({
     .enum(['ENTREGA_MONTAGEM', 'COBRANCA', 'RESIDENCIAL', 'COMERCIAL'])
     .default('ENTREGA_MONTAGEM'),
   zipCode: z.string().trim().max(15).optional().nullable(),
-  street: z.string().trim().min(2, 'Informe o logradouro.'),
-  number: z.string().trim().min(1, 'Informe o número.'),
+  street: z.string().trim().min(2, 'Informe o logradouro.').max(160),
+  number: z.string().trim().min(1, 'Informe o número.').max(30),
   complement: z.string().trim().max(80).optional().nullable(),
-  neighborhood: z.string().trim().min(2, 'Informe o bairro.'),
-  city: z.string().trim().min(2, 'Informe a cidade.'),
+  neighborhood: z.string().trim().min(2, 'Informe o bairro.').max(80),
+  city: z.string().trim().min(2, 'Informe a cidade.').max(100),
   state: z.string().trim().length(2, 'Informe a UF com 2 letras.').toUpperCase(),
   referencePoint: z.string().trim().max(160).optional().nullable(),
   isPrimary: z.boolean().optional(),
@@ -46,14 +47,19 @@ const customerAddressInputSchema = z.object({
 
 const customerPayloadSchema = z.object({
   personType: z.enum(['PF', 'PJ']).default('PF'),
-  name: z.string().trim().min(2, 'Informe o nome ou razão social do cliente.'),
+  name: z.string().trim().min(2, 'Informe o nome ou razão social do cliente.').max(160),
   tradeName: z.string().trim().max(120).optional().nullable(),
-  document: z.string().trim().optional().nullable(),
+  document: z.string().trim().max(40).optional().nullable(),
   rgIe: z.string().trim().max(40).optional().nullable(),
   birthDate: z.string().trim().max(20).optional().nullable(),
   origin: z.string().trim().max(60).optional().nullable(),
   tags: z.array(z.string().trim().min(1).max(32)).max(20).optional().default([]),
-  creditLimitCents: z.number().int().min(0, 'O limite de crédito não pode ser negativo.').default(0),
+  creditLimitCents: z
+    .number()
+    .int()
+    .min(0, 'O limite de crédito não pode ser negativo.')
+    .max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS)
+    .default(0),
   status: z
     .enum(['ACTIVE', 'BLOCKED_DEFAULT', 'RESTRICTED_DAMAGE', 'INACTIVE'])
     .default('ACTIVE'),
@@ -65,26 +71,26 @@ const customerPayloadSchema = z.object({
 });
 
 const customerImportRowSchema = z.object({
-  rowNumber: z.number().int().min(1),
+  rowNumber: z.number().int().min(1).max(100_000),
   personType: z.enum(['PF', 'PJ']).optional(),
-  name: z.string().trim(),
-  tradeName: z.string().trim().optional().nullable(),
-  document: z.string().trim().optional().nullable(),
-  rgIe: z.string().trim().optional().nullable(),
-  birthDate: z.string().trim().optional().nullable(),
-  email: z.string().trim().optional().nullable(),
-  phone: z.string().trim().optional().nullable(),
+  name: z.string().trim().max(160),
+  tradeName: z.string().trim().max(120).optional().nullable(),
+  document: z.string().trim().max(40).optional().nullable(),
+  rgIe: z.string().trim().max(40).optional().nullable(),
+  birthDate: z.string().trim().max(20).optional().nullable(),
+  email: z.string().trim().max(160).optional().nullable(),
+  phone: z.string().trim().max(30).optional().nullable(),
   isWhatsapp: z.boolean().optional(),
-  zipCode: z.string().trim().optional().nullable(),
-  street: z.string().trim().optional().nullable(),
-  number: z.string().trim().optional().nullable(),
-  neighborhood: z.string().trim().optional().nullable(),
-  city: z.string().trim().optional().nullable(),
-  state: z.string().trim().optional().nullable(),
-  origin: z.string().trim().optional().nullable(),
-  tags: z.string().trim().optional().nullable(),
-  creditLimit: z.union([z.string(), z.number()]).optional().nullable(),
-  notes: z.string().trim().optional().nullable(),
+  zipCode: z.string().trim().max(15).optional().nullable(),
+  street: z.string().trim().max(160).optional().nullable(),
+  number: z.string().trim().max(30).optional().nullable(),
+  neighborhood: z.string().trim().max(80).optional().nullable(),
+  city: z.string().trim().max(100).optional().nullable(),
+  state: z.string().trim().max(10).optional().nullable(),
+  origin: z.string().trim().max(60).optional().nullable(),
+  tags: z.string().trim().max(300).optional().nullable(),
+  creditLimit: z.union([z.string().max(40), z.number()]).optional().nullable(),
+  notes: z.string().trim().max(1000).optional().nullable(),
 });
 
 const customerImportPayloadSchema = z.object({
@@ -371,6 +377,7 @@ export function registerCustomerRoutes(app: FastifyInstance, prisma: PrismaClien
         where: {active: true},
         include: {emails: true, phones: true, addresses: true},
         orderBy: {name: 'asc'},
+        take: 5000,
       });
 
       const headers = [
@@ -472,6 +479,7 @@ export function registerCustomerRoutes(app: FastifyInstance, prisma: PrismaClien
           prisma.attachment.findMany({
             where: {entityType: 'CUSTOMER', entityId: id},
             orderBy: {createdAt: 'desc'},
+            take: 100,
           }),
           prisma.auditLog.findMany({
             where: {entityType: 'Customer', entityId: id},

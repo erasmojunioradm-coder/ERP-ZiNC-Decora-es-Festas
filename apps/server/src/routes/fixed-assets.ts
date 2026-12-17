@@ -14,6 +14,8 @@ import {
   generateLabelsPdfBytes,
   generateTabularReportPdfBytes,
   generateXlsxBytes,
+  sanitizeFilenameForHeader,
+  SYSTEM_CONSTANTS,
   todayIsoDateSP,
   type FixedAssetCategory,
   type FixedAssetConservation,
@@ -21,6 +23,7 @@ import {
 } from '@zinc/shared';
 import {z} from 'zod';
 import {writeAuditLog} from '../security/audit.js';
+import {runSerializedWriteTx} from '../security/tx-lock.js';
 import {
   allocateNextSequenceCode,
   isSafeRasterPhotoDataUrl,
@@ -63,8 +66,8 @@ const fixedAssetPayloadSchema = z.object({
   supplierId: z.string().trim().optional().nullable(),
   supplierName: z.string().trim().max(140).optional().nullable(),
   purchaseDocument: z.string().trim().max(120).optional().nullable(),
-  acquisitionCostCents: z.number().int().min(0).default(0),
-  residualValueCents: z.number().int().min(0).default(0),
+  acquisitionCostCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).default(0),
+  residualValueCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).default(0),
   usefulLifeMonths: z.number().int().min(1).max(1200).default(60),
   depreciationMethod: z.enum(['LINEAR', 'ACCELERATED', 'NONE']).default('LINEAR'),
   depreciationRateBpsAnnual: z.number().int().min(0).max(100_000).optional().nullable(),
@@ -77,7 +80,7 @@ const fixedAssetPayloadSchema = z.object({
   insurancePolicy: z.string().trim().max(120).optional().nullable(),
   insuranceCompany: z.string().trim().max(120).optional().nullable(),
   insuranceExpiresAt: isoDateOptionalSchema,
-  insuredValueCents: z.number().int().min(0).optional().nullable(),
+  insuredValueCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional().nullable(),
   nextReviewDate: isoDateOptionalSchema,
   notes: z.string().trim().max(2000).optional().nullable(),
 });
@@ -96,7 +99,7 @@ const moveAssetSchema = z.object({
       'INSURANCE_WARRANTY_UPDATE',
     ])
     .default('MOVEMENT_LOCATION'),
-  costCents: z.number().int().min(0).default(0),
+  costCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).default(0),
   justification: z.string().trim().min(3, 'Informe o motivo da movimentação.').max(1000),
 });
 
@@ -104,8 +107,8 @@ const adjustAssetSchema = z.object({
   status: z.enum(['IN_USE', 'MAINTENANCE', 'RETIRED', 'SOLD', 'LOST']),
   conservationState: z.enum(['NOVO', 'BOM', 'REGULAR', 'RUIM', 'INSERVIVEL']).optional(),
   location: z.string().trim().max(120).optional().nullable(),
-  acquisitionCostCents: z.number().int().min(0).optional(),
-  residualValueCents: z.number().int().min(0).optional(),
+  acquisitionCostCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional(),
+  residualValueCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional(),
   usefulLifeMonths: z.number().int().min(1).max(1200).optional(),
   depreciationMethod: z.enum(['LINEAR', 'ACCELERATED', 'NONE']).optional(),
   justification: z
@@ -270,21 +273,25 @@ export function registerFixedAssetRoutes(app: FastifyInstance, prisma: PrismaCli
           responsible: {select: {id: true, name: true}},
         },
         orderBy: [{status: 'asc'}, {assetCode: 'asc'}],
+        take: 500,
       }),
       prisma.supplier.findMany({
         where: {active: true},
         select: {id: true, name: true},
         orderBy: {name: 'asc'},
+        take: 500,
       }),
       prisma.employee.findMany({
         where: {active: true},
         select: {id: true, name: true, jobTitle: true},
         orderBy: {name: 'asc'},
+        take: 500,
       }),
       prisma.fixedAsset.findMany({
         select: {location: true},
         distinct: ['location'],
         orderBy: {location: 'asc'},
+        take: 500,
       }),
     ]);
 
@@ -373,6 +380,7 @@ export function registerFixedAssetRoutes(app: FastifyInstance, prisma: PrismaCli
         responsible: {select: {name: true}},
       },
       orderBy: [{assetCode: 'asc'}],
+      take: 2000,
     });
 
     const headers = [
@@ -467,9 +475,10 @@ export function registerFixedAssetRoutes(app: FastifyInstance, prisma: PrismaCli
         colWeights: [0.8, 1.8, 1.3, 1.0, 1.0, 0.9, 1.0, 1.0, 1.0, 1.1],
       });
 
+      const safePdfName = sanitizeFilenameForHeader(`zinc-patrimonio-${refDate}.pdf`);
       return reply
         .header('Content-Type', 'application/pdf')
-        .header('Content-Disposition', `attachment; filename="zinc-patrimonio-${refDate}.pdf"`)
+        .header('Content-Disposition', `attachment; filename="${safePdfName}"`)
         .send(Buffer.from(pdfBytes));
     }
 
@@ -479,19 +488,21 @@ export function registerFixedAssetRoutes(app: FastifyInstance, prisma: PrismaCli
         ['AVISO CONTÁBIL', ASSET_ACCOUNTING_NOTICE],
       ];
       const bytes = generateXlsxBytes('Patrimonio_ZiNC', headers, xlsxRows);
+      const safeXlsxName = sanitizeFilenameForHeader(`zinc-patrimonio-${refDate}.xlsx`);
       return reply
         .header(
           'Content-Type',
           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         )
-        .header('Content-Disposition', `attachment; filename="zinc-patrimonio-${refDate}.xlsx"`)
+        .header('Content-Disposition', `attachment; filename="${safeXlsxName}"`)
         .send(Buffer.from(bytes));
     }
 
     const csv = generateCsvText(headers, [...dataRows, ['AVISO CONTÁBIL', ASSET_ACCOUNTING_NOTICE]]);
+    const safeCsvName = sanitizeFilenameForHeader(`zinc-patrimonio-${refDate}.csv`);
     return reply
       .header('Content-Type', 'text/csv; charset=utf-8')
-      .header('Content-Disposition', `attachment; filename="zinc-patrimonio-${refDate}.csv"`)
+      .header('Content-Disposition', `attachment; filename="${safeCsvName}"`)
       .send(csv);
   });
 
@@ -530,6 +541,7 @@ export function registerFixedAssetRoutes(app: FastifyInstance, prisma: PrismaCli
         },
       },
       orderBy: {createdAt: 'desc'},
+      take: 100,
     });
 
     return reply.status(200).send({
@@ -597,7 +609,7 @@ export function registerFixedAssetRoutes(app: FastifyInstance, prisma: PrismaCli
       const data = parsed.data;
       const actor = request.authUser!;
 
-      const session = await prisma.$transaction(async (tx) => {
+      const session = await runSerializedWriteTx(prisma, async (tx) => {
         const code = await allocateNextSequenceCode(tx, 'INVENTARIO_PAT', 'INVP-', 5);
         const whereAsset: Prisma.FixedAssetWhereInput = {
           status: {in: ['IN_USE', 'MAINTENANCE']},
@@ -795,7 +807,7 @@ export function registerFixedAssetRoutes(app: FastifyInstance, prisma: PrismaCli
       const data = parsed.data;
       const actor = request.authUser!;
 
-      const updated = await prisma.$transaction(async (tx) => {
+      const updated = await runSerializedWriteTx(prisma, async (tx) => {
         const session = await tx.fixedAssetInventorySession.findUnique({
           where: {id},
           include: {items: true},
@@ -807,14 +819,32 @@ export function registerFixedAssetRoutes(app: FastifyInstance, prisma: PrismaCli
             statusCode: 404,
           });
         }
-        if (session.status === 'APPROVED') {
+        if (session.status === 'APPROVED' || session.status === 'CANCELLED') {
           throw new AppError({
-            code: ErrorCode.VALIDATION_ERROR,
-            message: 'Este inventário patrimonial já foi aprovado.',
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: 'Este inventário patrimonial já foi aprovado ou encerrado.',
           });
         }
 
         const now = new Date();
+        const claim = await tx.fixedAssetInventorySession.updateMany({
+          where: {id, status: {notIn: ['APPROVED', 'CANCELLED']}},
+          data: {
+            status: 'APPROVED',
+            approvedByUserId: actor.userId,
+            approvedByName: actor.name,
+            approvedAt: now,
+          },
+        });
+        if (claim.count !== 1) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: 'Este inventário patrimonial já foi aprovado simultaneamente.',
+          });
+        }
+
         for (const item of session.items) {
           if (!item.fixedAssetId) continue;
           const asset = await tx.fixedAsset.findUnique({where: {id: item.fixedAssetId}});
@@ -875,14 +905,8 @@ export function registerFixedAssetRoutes(app: FastifyInstance, prisma: PrismaCli
           });
         }
 
-        const approvedSession = await tx.fixedAssetInventorySession.update({
+        const approvedSession = await tx.fixedAssetInventorySession.findUniqueOrThrow({
           where: {id},
-          data: {
-            status: 'APPROVED',
-            approvedByUserId: actor.userId,
-            approvedByName: actor.name,
-            approvedAt: now,
-          },
           include: {items: true},
         });
 
@@ -914,7 +938,7 @@ export function registerFixedAssetRoutes(app: FastifyInstance, prisma: PrismaCli
       include: {
         supplier: {select: {id: true, name: true}},
         responsible: {select: {id: true, name: true}},
-        events: {orderBy: {createdAt: 'desc'}},
+        events: {orderBy: {createdAt: 'desc'}, take: 200},
       },
     });
     if (!asset) {
@@ -949,7 +973,7 @@ export function registerFixedAssetRoutes(app: FastifyInstance, prisma: PrismaCli
     const data = parsed.data;
     const actor = request.authUser!;
 
-    const created = await prisma.$transaction(async (tx) => {
+    const created = await runSerializedWriteTx(prisma, async (tx) => {
       const assetCode = data.assetCode?.trim()
         ? data.assetCode.trim().toUpperCase()
         : await allocateNextSequenceCode(tx, 'PATRIMONIO_BEM', 'BEM-', 4);
@@ -1149,7 +1173,7 @@ export function registerFixedAssetRoutes(app: FastifyInstance, prisma: PrismaCli
     const data = parsed.data;
     const actor = request.authUser!;
 
-    const updated = await prisma.$transaction(async (tx) => {
+    const updated = await runSerializedWriteTx(prisma, async (tx) => {
       const asset = await tx.fixedAsset.findUnique({where: {id}});
       if (!asset) {
         throw new AppError({
@@ -1254,7 +1278,7 @@ export function registerFixedAssetRoutes(app: FastifyInstance, prisma: PrismaCli
     const data = parsed.data;
     const actor = request.authUser!;
 
-    const updated = await prisma.$transaction(async (tx) => {
+    const updated = await runSerializedWriteTx(prisma, async (tx) => {
       const asset = await tx.fixedAsset.findUnique({where: {id}});
       if (!asset) {
         throw new AppError({

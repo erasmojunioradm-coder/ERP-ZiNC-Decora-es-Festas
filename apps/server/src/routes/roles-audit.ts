@@ -20,13 +20,17 @@ function ensureActorCanGrantRolePermissions(
   actor: AuthenticatedActor,
   isAdminAreaAllowed: boolean,
   permissionKeys: string[],
+  mode: 'grant' | 'manage_existing' = 'grant',
 ): void {
   if (actor.isOwner) return;
 
   if (isAdminAreaAllowed && !actor.isAdminAreaAllowed) {
     throw new AppError({
       code: ErrorCode.FORBIDDEN,
-      message: 'Você não pode habilitar acesso à área administrativa em um perfil.',
+      message:
+        mode === 'manage_existing'
+          ? 'Você não pode editar um perfil com acesso à área administrativa sem possuí-lo.'
+          : 'Você não pode habilitar acesso à área administrativa em um perfil.',
       statusCode: 403,
     });
   }
@@ -35,7 +39,10 @@ function ensureActorCanGrantRolePermissions(
     if (key === 'admin:company_sensitive' || !actor.permissionSet.has(key)) {
       throw new AppError({
         code: ErrorCode.FORBIDDEN,
-        message: `Você não pode conceder a permissão "${key}" sem possuí-la.`,
+        message:
+          mode === 'manage_existing'
+            ? `Você não pode editar um perfil que possui a permissão "${key}" além do seu acesso.`
+            : `Você não pode conceder a permissão "${key}" sem possuí-la.`,
         statusCode: 403,
       });
     }
@@ -68,10 +75,26 @@ function validateSettingEntry(key: string, value: string): void {
       });
     }
   } else if (key === 'mail.configured') {
-    if (value !== 'true' && value !== 'false') {
+    if (value === 'true') {
+      throw new AppError({
+        code: ErrorCode.BUSINESS_RULE_ERROR,
+        statusCode: 422,
+        message:
+          'O envio automático de e-mail (SMTP) não está implementado neste servidor. Mantenha mail.configured como "false" e use a recuperação presencial por código temporário emitido pelo Dono.',
+      });
+    }
+    if (value !== 'false') {
       throw new AppError({
         code: ErrorCode.VALIDATION_ERROR,
-        message: 'mail.configured deve ser "true" ou "false".',
+        message: 'mail.configured deve permanecer "false" enquanto não houver serviço SMTP configurado.',
+      });
+    }
+  } else if (key === 'audit.retentionDays') {
+    const num = Number(value);
+    if (!Number.isInteger(num) || (num !== 0 && (num < 30 || num > 3650))) {
+      throw new AppError({
+        code: ErrorCode.VALIDATION_ERROR,
+        message: 'Retenção de auditoria deve ser 0 (manter indefinidamente) ou entre 30 e 3650 dias.',
       });
     }
   }
@@ -252,8 +275,15 @@ export function registerRolesAuditAndSettingsRoutes(
       const actor = request.authUser!;
       ensureActorCanGrantRolePermissions(
         actor,
+        before.isAdminAreaAllowed,
+        before.permissions.map((p) => p.permissionKey),
+        'manage_existing',
+      );
+      ensureActorCanGrantRolePermissions(
+        actor,
         parsed.data.isAdminAreaAllowed,
         parsed.data.permissionKeys,
+        'grant',
       );
 
       const updated = await prisma.$transaction(async (tx) => {

@@ -25,6 +25,7 @@ import {
   exportSanitizedServerLogs,
   readRecentServerLogLines,
 } from '../diagnostics/logger.js';
+import {MemoryRateLimiter} from '../security/rate-limit.js';
 
 const clientErrorSchema = z.object({
   requestId: z
@@ -61,26 +62,37 @@ export function registerDiagnosticRoutes(
   journalMode: string,
   port: number,
 ): void {
-  const clientErrorIpBuckets = new Map<string, number[]>();
+  const anonDiagnosticsLimiter = new MemoryRateLimiter({
+    maxAttempts: DIAGNOSTICS_ANON_LIMIT,
+    windowMs: DIAGNOSTICS_WINDOW_MS,
+    maxEntries: 5000,
+  });
+  const authDiagnosticsLimiter = new MemoryRateLimiter({
+    maxAttempts: DIAGNOSTICS_AUTH_LIMIT,
+    windowMs: DIAGNOSTICS_WINDOW_MS,
+    maxEntries: 5000,
+  });
+  anonDiagnosticsLimiter.startCleanupInterval(5 * 60 * 1000);
+  authDiagnosticsLimiter.startCleanupInterval(5 * 60 * 1000);
+
+  app.addHook('onClose', async () => {
+    anonDiagnosticsLimiter.stopCleanupInterval();
+    authDiagnosticsLimiter.stopCleanupInterval();
+  });
 
   // Registrar erro ocorrido no navegador ou no Desktop Electron (com sanitização obrigatória e rate limit)
   app.post('/api/v1/diagnostics/client-errors', async (request, reply) => {
     const actor = await resolveActorFromRequest(prisma, request).catch(() => null);
-    const nowMs = Date.now();
-    const bucketKey = actor ? `user:${actor.userId}` : `ip:${request.ip}`;
-    const limit = actor ? DIAGNOSTICS_AUTH_LIMIT : DIAGNOSTICS_ANON_LIMIT;
-    const recent = (clientErrorIpBuckets.get(bucketKey) ?? []).filter(
-      (ts) => nowMs - ts < DIAGNOSTICS_WINDOW_MS,
-    );
-    if (recent.length >= limit) {
+    const decision = actor
+      ? authDiagnosticsLimiter.consume(`user:${actor.userId}`)
+      : anonDiagnosticsLimiter.consume(`ip:${request.ip || 'unknown'}`);
+    if (!decision.allowed) {
       throw new AppError({
-        code: ErrorCode.BUSINESS_RULE_ERROR,
+        code: ErrorCode.RATE_LIMITED,
         message: 'Limite temporário de envio de eventos de diagnóstico atingido. Aguarde alguns instantes.',
         statusCode: 429,
       });
     }
-    recent.push(nowMs);
-    clientErrorIpBuckets.set(bucketKey, recent);
 
     const parsed = clientErrorSchema.safeParse(request.body);
     if (!parsed.success) {

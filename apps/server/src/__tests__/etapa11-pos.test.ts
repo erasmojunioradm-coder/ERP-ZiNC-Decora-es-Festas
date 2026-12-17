@@ -369,12 +369,12 @@ describe('@zinc/server - ETAPA 11 (Caixa PDV estilo supermercado, vendas, locaç
     const owner = await setupOwner();
     const seed = await seedCatalogAndFinance(owner.token);
 
-    // Definir PIN gerencial 8899 para o Dono via perfil
+    // Definir PIN gerencial 889900 para o Dono via perfil
     const pinRes = await server!.app.inject({
       method: 'PATCH',
       url: '/api/v1/auth/profile',
       headers: {authorization: `Bearer ${owner.token}`},
-      payload: {name: 'Dono ZiNC', pin: '8899'},
+      payload: {name: 'Dono ZiNC', pin: '889900', currentPassword: 'SenhaForte!123'},
     });
     expect(pinRes.statusCode).toBe(200);
     expect(pinRes.json().user.hasPin).toBe(true);
@@ -384,7 +384,7 @@ describe('@zinc/server - ETAPA 11 (Caixa PDV estilo supermercado, vendas, locaç
       'CAIXA',
       'operadora@zincfestas.local',
       'Bruna Caixa',
-      '1234',
+      '123456',
     );
 
     const openRes = await server!.app.inject({
@@ -437,7 +437,7 @@ describe('@zinc/server - ETAPA 11 (Caixa PDV estilo supermercado, vendas, locaç
       method: 'POST',
       url: '/api/v1/pos/verify-supervisor',
       headers: {authorization: `Bearer ${caixaToken}`},
-      payload: {credential: '8899', action: 'DISCOUNT'},
+      payload: {email: 'dono@zincfestas.local', credential: '889900', action: 'DISCOUNT'},
     });
     expect(verifyRes.statusCode).toBe(200);
     expect(verifyRes.json().verified).toBe(true);
@@ -465,7 +465,7 @@ describe('@zinc/server - ETAPA 11 (Caixa PDV estilo supermercado, vendas, locaç
         sessionId,
         customerId: seed.customerId,
         globalDiscountCents: 500,
-        supervisorAuth: {credential: '8899'},
+        supervisorAuth: {email: 'dono@zincfestas.local', credential: '889900'},
         items: [{itemType: 'PRODUCT', productId: seed.productId, quantity: 2}],
         tenders: [{paymentMethod: 'DINHEIRO', amountCents: 4500}],
       },
@@ -529,7 +529,10 @@ describe('@zinc/server - ETAPA 11 (Caixa PDV estilo supermercado, vendas, locaç
       method: 'POST',
       url: `/api/v1/pos/sales/${sale2.id}/cancel`,
       headers: {authorization: `Bearer ${caixaToken}`},
-      payload: {reason: 'Desistência imediata', supervisorAuth: {credential: '8899'}},
+      payload: {
+        reason: 'Desistência imediata',
+        supervisorAuth: {email: 'dono@zincfestas.local', credential: '889900'},
+      },
     });
     expect(cancelOk.statusCode).toBe(200);
     expect(cancelOk.json().sale.status).toBe('CANCELLED');

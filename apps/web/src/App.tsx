@@ -15,6 +15,7 @@ import {
   recordNavigation,
   setDiagnosticRuntimeMeta,
 } from './diagnostics/diagnostics-store.js';
+import {apiFetch} from './lib/api.js';
 import {FirstSetupWizardPage} from './pages/FirstSetupWizardPage.js';
 import {LoginPage, MandatoryPasswordChangePage} from './pages/LoginPage.js';
 import {MyProfilePage} from './pages/MyProfilePage.js';
@@ -43,11 +44,7 @@ async function fetchHealth(): Promise<{health: HealthResponse; latencyMs: number
 }
 
 async function fetchSystemStatus(): Promise<SystemStatusPayload> {
-  const response = await fetch('/api/v1/system/status', {cache: 'no-store'});
-  if (!response.ok) {
-    throw new Error(`Falha ao consultar status do sistema (HTTP ${response.status})`);
-  }
-  return (await response.json()) as SystemStatusPayload;
+  return apiFetch<SystemStatusPayload>('/api/v1/system/status', {cache: 'no-store'});
 }
 
 function AppRoutes() {

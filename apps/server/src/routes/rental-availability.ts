@@ -653,11 +653,13 @@ export const decodePngForPdf: PngDecoderFn = (pngBytes) => {
       return null;
     }
 
-    const compressed = Buffer.concat(idatChunks);
-    const raw = zlib.inflateSync(compressed);
     const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : 1;
     const stride = width * bpp;
-    if (raw.length < height * (stride + 1)) return null;
+    const expectedInflated = height * (stride + 1);
+    const compressed = Buffer.concat(idatChunks);
+    if (compressed.length > 8 * 1024 * 1024) return null;
+    const raw = zlib.inflateSync(compressed, {maxOutputLength: expectedInflated + 4096});
+    if (raw.length < expectedInflated) return null;
 
     const recon = new Uint8Array(height * stride);
     const paeth = (a: number, b: number, c: number) => {

@@ -17,14 +17,14 @@ import {requirePermission} from '../security/auth-middleware.js';
 
 const supplierPayloadSchema = z.object({
   personType: z.enum(['PJ', 'PF']).default('PJ'),
-  name: z.string().trim().min(2, 'Informe a razão social ou nome do fornecedor.'),
+  name: z.string().trim().min(2, 'Informe a razão social ou nome do fornecedor.').max(160),
   tradeName: z.string().trim().max(120).optional().nullable(),
-  document: z.string().trim().optional().nullable(),
+  document: z.string().trim().max(40).optional().nullable(),
   stateRegistration: z.string().trim().max(40).optional().nullable(),
   contactName: z.string().trim().max(100).optional().nullable(),
-  phone: z.string().trim().optional().nullable(),
-  whatsapp: z.string().trim().optional().nullable(),
-  email: z.string().trim().email('E-mail do fornecedor inválido.').optional().nullable().or(z.literal('')),
+  phone: z.string().trim().max(30).optional().nullable(),
+  whatsapp: z.string().trim().max(30).optional().nullable(),
+  email: z.string().trim().max(160).email('E-mail do fornecedor inválido.').optional().nullable().or(z.literal('')),
   website: z.string().trim().max(160).optional().nullable(),
   zipCode: z.string().trim().max(15).optional().nullable(),
   street: z.string().trim().max(140).optional().nullable(),
@@ -42,21 +42,21 @@ const supplierPayloadSchema = z.object({
 });
 
 const supplierImportRowSchema = z.object({
-  rowNumber: z.number().int().min(1),
+  rowNumber: z.number().int().min(1).max(100_000),
   personType: z.enum(['PF', 'PJ']).optional(),
-  name: z.string().trim(),
-  tradeName: z.string().trim().optional().nullable(),
-  document: z.string().trim().optional().nullable(),
-  contactName: z.string().trim().optional().nullable(),
-  phone: z.string().trim().optional().nullable(),
-  whatsapp: z.string().trim().optional().nullable(),
-  email: z.string().trim().optional().nullable(),
-  paymentTerms: z.string().trim().optional().nullable(),
-  categories: z.string().trim().optional().nullable(),
-  rating: z.union([z.number(), z.string()]).optional().nullable(),
-  suppliedItemsText: z.string().trim().optional().nullable(),
-  city: z.string().trim().optional().nullable(),
-  state: z.string().trim().optional().nullable(),
+  name: z.string().trim().max(160),
+  tradeName: z.string().trim().max(120).optional().nullable(),
+  document: z.string().trim().max(40).optional().nullable(),
+  contactName: z.string().trim().max(100).optional().nullable(),
+  phone: z.string().trim().max(30).optional().nullable(),
+  whatsapp: z.string().trim().max(30).optional().nullable(),
+  email: z.string().trim().max(160).optional().nullable(),
+  paymentTerms: z.string().trim().max(140).optional().nullable(),
+  categories: z.string().trim().max(300).optional().nullable(),
+  rating: z.union([z.number().min(1).max(5), z.string().max(10)]).optional().nullable(),
+  suppliedItemsText: z.string().trim().max(2000).optional().nullable(),
+  city: z.string().trim().max(80).optional().nullable(),
+  state: z.string().trim().max(10).optional().nullable(),
 });
 
 const supplierImportPayloadSchema = z.object({
@@ -188,6 +188,7 @@ export function registerSupplierRoutes(app: FastifyInstance, prisma: PrismaClien
       const suppliers = await prisma.supplier.findMany({
         where: {active: true},
         orderBy: {name: 'asc'},
+        take: 5000,
       });
 
       const headers = [

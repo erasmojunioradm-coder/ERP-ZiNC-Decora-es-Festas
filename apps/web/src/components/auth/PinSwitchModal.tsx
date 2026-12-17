@@ -92,16 +92,16 @@ export function PinSwitchModal({open, onClose}: {open: boolean; onClose: () => v
             />
           </FormField>
 
-          <FormField label="PIN rápido (4 a 6 números)" required>
+          <FormField label="PIN rápido (operadores de balcão)" required>
             <input
               type="password"
               inputMode="numeric"
-              pattern="\d{4,6}"
-              maxLength={6}
+              pattern="\d{4,8}"
+              maxLength={8}
               required
               value={pin}
-              onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
-              placeholder="••••"
+              onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
+              placeholder="••••••"
               className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-base tracking-widest dark:border-slate-700 dark:bg-slate-950"
             />
           </FormField>

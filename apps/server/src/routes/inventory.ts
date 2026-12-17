@@ -15,12 +15,14 @@ import {
   parseXlsxBytes,
   STOCK_MOVEMENT_TYPE_LABELS,
   STOCK_SCOPE_LABELS,
+  SYSTEM_CONSTANTS,
   todayIsoDateSP,
   type StockMovementType,
   type StockScope,
 } from '@zinc/shared';
 import {z} from 'zod';
 import {writeAuditLog} from '../security/audit.js';
+import {runSerializedWriteTx} from '../security/tx-lock.js';
 import {allocateNextSequenceCode, requireAnyPermission} from './catalog-helpers.js';
 import {ensureCodeDoesNotConflictAcrossClasses} from './fixed-assets.js';
 
@@ -36,10 +38,10 @@ const consumablePayloadSchema = z.object({
     .enum(['UNIDADE', 'PACOTE', 'CAIXA', 'ROLO', 'METRO', 'KG', 'LITRO', 'FRASCO'])
     .default('UNIDADE'),
   conversionFactor: z.number().int().min(1).max(100_000).default(1),
-  costCents: z.number().int().min(0).default(0),
-  minStockQty: z.number().int().min(0).default(0),
-  reorderPointQty: z.number().int().min(0).default(0),
-  targetMaxQty: z.number().int().min(0).default(0),
+  costCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).default(0),
+  minStockQty: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_QTY).default(0),
+  reorderPointQty: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_QTY).default(0),
+  targetMaxQty: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_QTY).default(0),
   location: z.string().trim().max(120).optional().nullable(),
   trackLots: z.boolean().default(false),
   preferredSupplierId: z.string().trim().optional().nullable(),
@@ -58,8 +60,12 @@ const createLotSchema = z.object({
     .optional()
     .nullable()
     .or(z.literal('').transform(() => null)),
-  initialQty: z.number().int().min(1, 'Quantidade inicial do lote deve ser maior que zero.'),
-  unitCostCents: z.number().int().min(0).default(0),
+  initialQty: z
+    .number()
+    .int()
+    .min(1, 'Quantidade inicial do lote deve ser maior que zero.')
+    .max(SYSTEM_CONSTANTS.MAX_QTY),
+  unitCostCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).default(0),
   location: z.string().trim().max(120).optional().nullable(),
   notes: z.string().trim().max(500).optional().nullable(),
   addToStock: z.boolean().default(true),
@@ -83,10 +89,10 @@ const movementPayloadSchema = z.object({
     'MAINTENANCE_RETURN',
     'OPENING_BALANCE',
   ]),
-  quantity: z.number().int().min(0).default(1),
+  quantity: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_QTY).default(1),
   consumableInputMode: z.enum(['USAGE_UNIT', 'PURCHASE_UNIT']).default('USAGE_UNIT'),
-  targetBalanceQty: z.number().int().min(0).optional(),
-  unitCostCents: z.number().int().min(0).default(0),
+  targetBalanceQty: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_QTY).optional(),
+  unitCostCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).default(0),
   fromLocation: z.string().trim().max(120).optional().nullable(),
   toLocation: z.string().trim().max(120).optional().nullable(),
   reason: z.string().trim().min(3, 'Informe o motivo da movimentação.').max(500),
@@ -105,14 +111,14 @@ const createStockInventorySessionSchema = z.object({
 const countLineSchema = z.object({
   lineId: z.string().trim().optional().nullable(),
   itemCode: z.string().trim().optional().nullable(),
-  countedQty: z.number().int().min(0),
+  countedQty: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_QTY),
   isRecount: z.boolean().default(false),
   notes: z.string().trim().max(500).optional().nullable(),
 });
 
 const importCountsSchema = z.object({
-  fileName: z.string().trim().min(1),
-  fileBase64: z.string().min(4),
+  fileName: z.string().trim().min(1).max(180),
+  fileBase64: z.string().min(4).max(SYSTEM_CONSTANTS.MAX_UPLOAD_BASE64_LENGTH),
 });
 
 const approveInventorySchema = z.object({
@@ -152,6 +158,7 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
           targetMaxQty: true,
           storeLocation: true,
         },
+        take: 500,
       }),
       prisma.consumableItem.findMany({
         where: {active: true},
@@ -166,6 +173,7 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
           targetMaxQty: true,
           location: true,
         },
+        take: 500,
       }),
       prisma.inventoryLot.findMany({
         where: {active: true, remainingQty: {gt: 0}, expiresAt: {not: null}},
@@ -174,6 +182,7 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
           consumable: {select: {id: true, sku: true, name: true}},
         },
         orderBy: {expiresAt: 'asc'},
+        take: 500,
       }),
       prisma.fixedAsset.findMany({
         where: {status: {in: ['IN_USE', 'MAINTENANCE']}},
@@ -186,6 +195,7 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
           insuranceExpiresAt: true,
           nextReviewDate: true,
         },
+        take: 500,
       }),
     ]);
 
@@ -297,6 +307,7 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
           lots: {where: {active: true, remainingQty: {gt: 0}}, orderBy: {expiresAt: 'asc'}},
         },
         orderBy: {name: 'asc'},
+        take: 500,
       }),
       prisma.rentalModel.findMany({
         where: {active: true},
@@ -305,6 +316,7 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
           units: {where: {active: true}, orderBy: {assetCode: 'asc'}},
         },
         orderBy: {name: 'asc'},
+        take: 500,
       }),
       prisma.consumableItem.findMany({
         where: {active: true},
@@ -313,6 +325,7 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
           lots: {where: {active: true, remainingQty: {gt: 0}}, orderBy: {expiresAt: 'asc'}},
         },
         orderBy: {name: 'asc'},
+        take: 500,
       }),
       prisma.inventoryLot.findMany({
         where: {active: true, remainingQty: {gt: 0}},
@@ -321,15 +334,18 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
           consumable: {select: {id: true, sku: true, name: true}},
         },
         orderBy: [{expiresAt: 'asc'}, {createdAt: 'desc'}],
+        take: 500,
       }),
       prisma.fixedAsset.findMany({
         where: {status: {in: ['IN_USE', 'MAINTENANCE']}},
         select: {id: true, acquisitionCostCents: true},
+        take: 500,
       }),
       prisma.supplier.findMany({
         where: {active: true},
         select: {id: true, name: true},
         orderBy: {name: 'asc'},
+        take: 300,
       }),
     ]);
 
@@ -590,10 +606,10 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
           if (!prod) {
             throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Produto não encontrado.'});
           }
-          const nextBalance = prod.currentStockQty + data.initialQty;
-          await tx.product.update({
+          const updatedProd = await tx.product.update({
             where: {id: prod.id},
-            data: {currentStockQty: nextBalance, trackLots: true, lastMovedAt: new Date()},
+            data: {currentStockQty: {increment: data.initialQty}, trackLots: true, lastMovedAt: new Date()},
+            select: {currentStockQty: true},
           });
           await tx.stockMovement.create({
             data: {
@@ -602,7 +618,7 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
               lotId: lot.id,
               movementType: 'ENTRY',
               quantityDelta: data.initialQty,
-              balanceAfter: nextBalance,
+              balanceAfter: updatedProd.currentStockQty,
               unitCostCents: data.unitCostCents || prod.costCents,
               toLocation: data.location || prod.storeLocation,
               reason: `Entrada de lote ${lot.lotCode}${lot.expiresAt ? ` (validade ${lot.expiresAt})` : ''}`,
@@ -616,10 +632,10 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
           if (!cons) {
             throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Consumível não encontrado.'});
           }
-          const nextBalance = cons.currentStockQty + data.initialQty;
-          await tx.consumableItem.update({
+          const updatedCons = await tx.consumableItem.update({
             where: {id: cons.id},
-            data: {currentStockQty: nextBalance, trackLots: true, lastMovedAt: new Date()},
+            data: {currentStockQty: {increment: data.initialQty}, trackLots: true, lastMovedAt: new Date()},
+            select: {currentStockQty: true},
           });
           await tx.stockMovement.create({
             data: {
@@ -628,7 +644,7 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
               lotId: lot.id,
               movementType: 'ENTRY',
               quantityDelta: data.initialQty,
-              balanceAfter: nextBalance,
+              balanceAfter: updatedCons.currentStockQty,
               unitCostCents: data.unitCostCents || cons.costCents,
               toLocation: data.location || cons.location,
               reason: `Entrada de lote ${lot.lotCode}${lot.expiresAt ? ` (validade ${lot.expiresAt})` : ''}`,
@@ -693,7 +709,7 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
     return reply.status(200).send({movements: rows});
   });
 
-  app.post('/api/v1/inventory/movements', {preHandler: canView}, async (request, reply) => {
+  app.post('/api/v1/inventory/movements', {preHandler: canAdjust}, async (request, reply) => {
     const parsed = movementPayloadSchema.safeParse(request.body);
     if (!parsed.success) {
       throw new AppError({
@@ -716,7 +732,7 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
       });
     }
 
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await runSerializedWriteTx(prisma, async (tx) => {
       if (data.itemScope === 'PRODUCT') {
         if (!data.productId) {
           throw new AppError({code: ErrorCode.VALIDATION_ERROR, message: 'Selecione o produto.'});
@@ -778,30 +794,77 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
               message: 'Lote inválido para este produto.',
             });
           }
-          const nextLotQty = lot.remainingQty + delta;
-          if (nextLotQty < 0) {
-            throw new AppError({
-              code: ErrorCode.VALIDATION_ERROR,
-              message: `Saldo insuficiente no lote ${lot.lotCode} (disponível: ${lot.remainingQty}).`,
+          if (delta < 0) {
+            const lotDec = await tx.inventoryLot.updateMany({
+              where: {id: lot.id, remainingQty: {gte: -delta}},
+              data: {remainingQty: {decrement: -delta}},
+            });
+            if (lotDec.count !== 1) {
+              throw new AppError({
+                code: ErrorCode.VALIDATION_ERROR,
+                message: `Saldo insuficiente no lote ${lot.lotCode} (disponível: ${lot.remainingQty}).`,
+              });
+            }
+          } else {
+            await tx.inventoryLot.update({
+              where: {id: lot.id},
+              data: {remainingQty: {increment: delta}},
             });
           }
-          await tx.inventoryLot.update({
-            where: {id: lot.id},
-            data: {remainingQty: nextLotQty},
-          });
         }
 
-        await tx.product.update({
-          where: {id: prod.id},
-          data: {
-            currentStockQty: nextBalance,
-            storeLocation:
-              data.movementType === 'TRANSFER' && data.toLocation
-                ? data.toLocation
-                : prod.storeLocation,
-            lastMovedAt: new Date(),
-          },
-        });
+        let finalBalance = nextBalance;
+        if (data.movementType === 'ADJUSTMENT' || data.movementType === 'OPENING_BALANCE') {
+          await tx.product.update({
+            where: {id: prod.id},
+            data: {
+              currentStockQty: nextBalance,
+              lastMovedAt: new Date(),
+            },
+          });
+        } else if (delta > 0) {
+          const updatedProd = await tx.product.update({
+            where: {id: prod.id},
+            data: {
+              currentStockQty: {increment: delta},
+              lastMovedAt: new Date(),
+            },
+            select: {currentStockQty: true},
+          });
+          finalBalance = updatedProd.currentStockQty;
+        } else if (delta < 0) {
+          const prodDec = await tx.product.updateMany({
+            where: {id: prod.id, currentStockQty: {gte: -delta}},
+            data: {
+              currentStockQty: {decrement: -delta},
+              lastMovedAt: new Date(),
+            },
+          });
+          if (prodDec.count !== 1) {
+            throw new AppError({
+              code: ErrorCode.CONFLICT,
+              statusCode: 409,
+              message: `Saldo insuficiente em "${prod.name}".`,
+            });
+          }
+          const refreshedProd = await tx.product.findUniqueOrThrow({
+            where: {id: prod.id},
+            select: {currentStockQty: true},
+          });
+          finalBalance = refreshedProd.currentStockQty;
+        } else {
+          await tx.product.update({
+            where: {id: prod.id},
+            data: {
+              storeLocation:
+                data.movementType === 'TRANSFER' && data.toLocation
+                  ? data.toLocation
+                  : prod.storeLocation,
+              lastMovedAt: new Date(),
+            },
+          });
+        }
+        nextBalance = finalBalance;
 
         const mov = await tx.stockMovement.create({
           data: {
@@ -905,28 +968,75 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
               message: 'Lote inválido para este material consumível.',
             });
           }
-          const nextLotQty = lot.remainingQty + delta;
-          if (nextLotQty < 0) {
-            throw new AppError({
-              code: ErrorCode.VALIDATION_ERROR,
-              message: `Saldo insuficiente no lote ${lot.lotCode}.`,
+          if (delta < 0) {
+            const lotDec = await tx.inventoryLot.updateMany({
+              where: {id: lot.id, remainingQty: {gte: -delta}},
+              data: {remainingQty: {decrement: -delta}},
+            });
+            if (lotDec.count !== 1) {
+              throw new AppError({
+                code: ErrorCode.VALIDATION_ERROR,
+                message: `Saldo insuficiente no lote ${lot.lotCode}.`,
+              });
+            }
+          } else {
+            await tx.inventoryLot.update({
+              where: {id: lot.id},
+              data: {remainingQty: {increment: delta}},
             });
           }
-          await tx.inventoryLot.update({
-            where: {id: lot.id},
-            data: {remainingQty: nextLotQty},
-          });
         }
 
-        await tx.consumableItem.update({
-          where: {id: cons.id},
-          data: {
-            currentStockQty: nextBalance,
-            location:
-              data.movementType === 'TRANSFER' && data.toLocation ? data.toLocation : cons.location,
-            lastMovedAt: new Date(),
-          },
-        });
+        let finalBalance = nextBalance;
+        if (data.movementType === 'ADJUSTMENT' || data.movementType === 'OPENING_BALANCE') {
+          await tx.consumableItem.update({
+            where: {id: cons.id},
+            data: {
+              currentStockQty: nextBalance,
+              lastMovedAt: new Date(),
+            },
+          });
+        } else if (delta > 0) {
+          const updatedCons = await tx.consumableItem.update({
+            where: {id: cons.id},
+            data: {
+              currentStockQty: {increment: delta},
+              lastMovedAt: new Date(),
+            },
+            select: {currentStockQty: true},
+          });
+          finalBalance = updatedCons.currentStockQty;
+        } else if (delta < 0) {
+          const consDec = await tx.consumableItem.updateMany({
+            where: {id: cons.id, currentStockQty: {gte: -delta}},
+            data: {
+              currentStockQty: {decrement: -delta},
+              lastMovedAt: new Date(),
+            },
+          });
+          if (consDec.count !== 1) {
+            throw new AppError({
+              code: ErrorCode.CONFLICT,
+              statusCode: 409,
+              message: `Saldo insuficiente de "${cons.name}".`,
+            });
+          }
+          const refreshedCons = await tx.consumableItem.findUniqueOrThrow({
+            where: {id: cons.id},
+            select: {currentStockQty: true},
+          });
+          finalBalance = refreshedCons.currentStockQty;
+        } else {
+          await tx.consumableItem.update({
+            where: {id: cons.id},
+            data: {
+              location:
+                data.movementType === 'TRANSFER' && data.toLocation ? data.toLocation : cons.location,
+              lastMovedAt: new Date(),
+            },
+          });
+        }
+        nextBalance = finalBalance;
 
         const mov = await tx.stockMovement.create({
           data: {
@@ -1038,6 +1148,7 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
     const sessions = await prisma.stockInventorySession.findMany({
       include: {lines: {orderBy: {itemCode: 'asc'}}},
       orderBy: {createdAt: 'desc'},
+      take: 50,
     });
 
     return reply.status(200).send({
@@ -1099,7 +1210,7 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
     });
   });
 
-  app.post('/api/v1/inventory/sessions', {preHandler: canView}, async (request, reply) => {
+  app.post('/api/v1/inventory/sessions', {preHandler: canAdjust}, async (request, reply) => {
     const parsed = createStockInventorySessionSchema.safeParse(request.body);
     if (!parsed.success) {
       throw new AppError({
@@ -1122,7 +1233,7 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
       });
     }
 
-    const session = await prisma.$transaction(async (tx) => {
+    const session = await runSerializedWriteTx(prisma, async (tx) => {
       const code = await allocateNextSequenceCode(tx, 'INVENTARIO_EST', 'INVE-', 5);
       const locFilter = data.locationFilter?.trim() || null;
 
@@ -1226,7 +1337,7 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
     return reply.status(201).send({session});
   });
 
-  app.post('/api/v1/inventory/sessions/:id/count', {preHandler: canView}, async (request, reply) => {
+  app.post('/api/v1/inventory/sessions/:id/count', {preHandler: canAdjust}, async (request, reply) => {
     const {id} = request.params as {id: string};
     const parsed = countLineSchema.safeParse(request.body);
     if (!parsed.success) {
@@ -1309,7 +1420,7 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
 
   app.post(
     '/api/v1/inventory/sessions/:id/import-counts',
-    {preHandler: canView},
+    {preHandler: canAdjust},
     async (request, reply) => {
       const {id} = request.params as {id: string};
       const parsed = importCountsSchema.safeParse(request.body);
@@ -1379,7 +1490,7 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
     },
   );
 
-  app.post('/api/v1/inventory/sessions/:id/submit', {preHandler: canView}, async (request, reply) => {
+  app.post('/api/v1/inventory/sessions/:id/submit', {preHandler: canAdjust}, async (request, reply) => {
     const {id} = request.params as {id: string};
     const session = await prisma.stockInventorySession.findUnique({where: {id}});
     if (!session || session.status !== 'IN_PROGRESS') {
@@ -1410,7 +1521,7 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
       const actor = request.authUser!;
       const justification = parsed.data.justification;
 
-      const updated = await prisma.$transaction(async (tx) => {
+      const updated = await runSerializedWriteTx(prisma, async (tx) => {
         const session = await tx.stockInventorySession.findUnique({
           where: {id},
           include: {lines: true},
@@ -1424,8 +1535,26 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
         }
         if (session.status === 'APPROVED' || session.status === 'CANCELLED') {
           throw new AppError({
-            code: ErrorCode.VALIDATION_ERROR,
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
             message: 'Este inventário já foi encerrado.',
+          });
+        }
+
+        const claimed = await tx.stockInventorySession.updateMany({
+          where: {id, status: {notIn: ['APPROVED', 'CANCELLED']}},
+          data: {
+            status: 'APPROVED',
+            approvedByUserId: actor.userId,
+            approvedByName: actor.name,
+            approvedAt: new Date(),
+          },
+        });
+        if (claimed.count !== 1) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: 'Este inventário já foi aprovado ou cancelado simultaneamente.',
           });
         }
 
@@ -1533,14 +1662,8 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
           }
         }
 
-        const approvedSession = await tx.stockInventorySession.update({
+        const approvedSession = await tx.stockInventorySession.findUniqueOrThrow({
           where: {id},
-          data: {
-            status: 'APPROVED',
-            approvedByUserId: actor.userId,
-            approvedByName: actor.name,
-            approvedAt: new Date(),
-          },
           include: {lines: true},
         });
 
@@ -1567,11 +1690,12 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
   app.get('/api/v1/inventory/reports', {preHandler: canView}, async (_request, reply) => {
     const today = todayIsoDateSP();
     const [products, consumables, rentalUnits, lots, movements, fixedAssets] = await Promise.all([
-      prisma.product.findMany({where: {active: true}, orderBy: {name: 'asc'}}),
-      prisma.consumableItem.findMany({where: {active: true}, orderBy: {name: 'asc'}}),
+      prisma.product.findMany({where: {active: true}, orderBy: {name: 'asc'}, take: 500}),
+      prisma.consumableItem.findMany({where: {active: true}, orderBy: {name: 'asc'}, take: 500}),
       prisma.rentalUnit.findMany({
         where: {active: true},
         include: {rentalModel: {select: {name: true, costCents: true}}},
+        take: 500,
       }),
       prisma.inventoryLot.findMany({
         where: {active: true, remainingQty: {gt: 0}},
@@ -1580,6 +1704,7 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
           consumable: {select: {sku: true, name: true}},
         },
         orderBy: {expiresAt: 'asc'},
+        take: 500,
       }),
       prisma.stockMovement.findMany({
         include: {
@@ -1592,6 +1717,7 @@ export function registerInventoryRoutes(app: FastifyInstance, prisma: PrismaClie
       }),
       prisma.fixedAsset.findMany({
         select: {id: true, status: true, acquisitionCostCents: true},
+        take: 500,
       }),
     ]);
 

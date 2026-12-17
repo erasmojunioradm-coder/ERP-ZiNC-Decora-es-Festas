@@ -82,9 +82,29 @@ Cada instalação guarda seus dados de forma isolada na pasta do usuário (prese
 
 É possível alterar a porta e a pasta de dados usando as variáveis de ambiente `ZINC_PORT` (padrão `4320`) e `ZINC_DATA_DIR`.
 
+Variáveis de rede e segurança do servidor:
+- `ZINC_HOST`: endereço de escuta do servidor (`127.0.0.1` por padrão no desenvolvimento e em uso local; o aplicativo Desktop em modo **SERVIDOR** define `0.0.0.0` automaticamente para receber conexões dos terminais **CLIENTE**, ou `127.0.0.1` se a opção de caixa único estiver marcada).
+- `ZINC_TRUST_PROXY=1`: habilita confiança em cabeçalhos de proxy (`X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`). Deixe desligado (`0` / não definido) quando o servidor rodar direto na rede local sem proxy reverso na frente.
+- `ZINC_ALLOWED_ORIGINS`: lista separada por vírgula de origens ou hostnames adicionais liberados no CORS e CSRF além de `localhost`, `*.local` e IPs privados/loopback.
+
+Aviso sobre tráfego na rede local (HTTP sem criptografia):
+- Entre computadores **SERVIDOR** e **CLIENTE**, o tráfego interno padrão usa HTTP puro. Senhas, PINs e cookies de sessão trafegam em claro pela rede da loja; em redes sem fio compartilhadas, abertas ou fora da loja física, **utilize sempre uma VPN criptografada** (como WireGuard ou Tailscale) ou um proxy reverso HTTPS local antes de expor o acesso.
+
+Chave de criptografia das integrações (`.zinc-secrets.key`):
+- Quando `ZINC_CREDENTIALS_SECRET` não é definida, o servidor cria o arquivo `.zinc-secrets.key` na pasta raiz de dados (`ZINC_DATA_DIR`) para criptografar tokens fiscais e chaves de maquininhas em AES-256-GCM.
+- **Guarde uma cópia dessa chave (ou do valor de `ZINC_CREDENTIALS_SECRET`) separada dos arquivos de `backups/`**: quem obtiver um backup do banco junto com `.zinc-secrets.key` consegue descriptografar as credenciais salvas.
+- No Linux, o arquivo é gravado com permissão `0o600`; **no Windows, o modo `0o600` do Node.js não aplica restrição completa de ACL**, portanto proteja o acesso da conta de usuário do sistema operacional no computador Servidor.
+
 ---
 
-## 5. Como conferir se o motor do Prisma ficou fora do `app.asar`
+## 5. Banco de dados e migrações
+
+- A fonte única de verdade da estrutura SQLite em produção e nos instaladores é o executor versionado em `apps/server/src/db.ts` (tabela `_ZincSchemaMigration`), com backup automático do banco (`.db`, `-wal`, `-shm`) em `backups/` antes de qualquer migração pendente em bancos existentes.
+- A pasta `apps/server/prisma/migrations/` é mantida apenas como registro histórico das etapas iniciais (Etapas 1 a 5); não utilize `prisma migrate` em produção.
+
+---
+
+## 6. Como conferir se o motor do Prisma ficou fora do `app.asar`
 
 O SQLite usa binários nativos do Prisma para Windows e Linux (`binaryTargets = ["native", "windows", "debian-openssl-3.0.x"]` em `apps/server/prisma/schema.prisma`). Para evitar falhas de leitura dentro do arquivo compactado `app.asar`:
 

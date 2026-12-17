@@ -158,6 +158,7 @@ export function CaixaPdvPage() {
 
   // Grade & Scanner
   const scanInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingClientRequestIdRef = useRef<string | null>(null);
   const [scanText, setScanText] = useState('');
   const [catalogFilter, setCatalogFilter] = useState<string>('ALL');
   const [qrReturnHint, setQrReturnHint] = useState<{
@@ -213,6 +214,11 @@ export function CaixaPdvPage() {
   // Filtros do historico de vendas
   const [salesSearch, setSalesSearch] = useState('');
   const [salesStatusFilter, setSalesStatusFilter] = useState('ALL');
+
+  // Sempre que o carrinho ou seus parâmetros mudarem, renova a chave para a próxima tentativa
+  useEffect(() => {
+    pendingClientRequestIdRef.current = null;
+  }, [cartItems, selectedCustomer?.id, isRentalMode, pickupDate, returnDate, globalDiscountCents, linkedQuoteId]);
 
   // Persistir rascunho localmente sempre que carrinho mudar
   useEffect(() => {
@@ -306,6 +312,7 @@ export function CaixaPdvPage() {
   };
 
   const resetCart = useCallback(() => {
+    pendingClientRequestIdRef.current = null;
     setCartItems([]);
     setSelectedCustomer(null);
     setGlobalDiscountCents(0);
@@ -805,12 +812,20 @@ export function CaixaPdvPage() {
     notes: string;
     allowRestrictedCustomer: boolean;
   }) => {
-    if (!openSession) return;
+    if (!openSession || submittingSale) return;
+    if (!pendingClientRequestIdRef.current) {
+      pendingClientRequestIdRef.current =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `pdv-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+    }
+    const clientRequestId = pendingClientRequestIdRef.current;
     setSubmittingSale(true);
     try {
       const res = await apiFetch<{sale: PosSaleRecord}>('/api/v1/pos/sales', {
         method: 'POST',
         body: {
+          clientRequestId,
           sessionId: openSession.id,
           customerId: selectedCustomer?.id ?? null,
           customerName: selectedCustomer?.name ?? 'Consumidor Balcão',
@@ -2368,6 +2383,7 @@ export function CaixaPdvPage() {
                 }>('/api/v1/pos/settle-custom-order', {
                   method: 'POST',
                   body: {
+                    clientRequestId: crypto.randomUUID(),
                     customOrderId: selectedCustomOrderIdPos,
                     sessionId: openSession.id,
                     notes: customOrderPayNotes.trim() || null,

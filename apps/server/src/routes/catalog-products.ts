@@ -10,6 +10,7 @@ import {
   getEffectiveProductPriceCents,
   normalizeCategoryPrefix,
   parseBRLToCents,
+  SYSTEM_CONSTANTS,
 } from '@zinc/shared';
 import {z} from 'zod';
 import {writeAuditLog} from '../security/audit.js';
@@ -48,10 +49,10 @@ const variantInputSchema = z.object({
   size: z.string().trim().max(50).optional().nullable(),
   modelName: z.string().trim().max(60).optional().nullable(),
   theme: z.string().trim().max(60).optional().nullable(),
-  costCents: z.number().int().min(0).optional().nullable(),
-  salePriceCents: z.number().int().min(0).optional().nullable(),
-  stockQty: z.number().int().min(0).default(0),
-  minStockQty: z.number().int().min(0).default(0),
+  costCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional().nullable(),
+  salePriceCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional().nullable(),
+  stockQty: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_QTY).default(0),
+  minStockQty: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_QTY).default(0),
 });
 
 const productPayloadSchema = z.object({
@@ -62,14 +63,14 @@ const productPayloadSchema = z.object({
   subcategoryId: z.string().trim().optional().nullable(),
   brand: z.string().trim().max(80).optional().nullable(),
   unit: z.enum(['UNIDADE', 'PAR', 'CONJUNTO', 'PACOTE', 'METRO']).default('UNIDADE'),
-  costCents: z.number().int().min(0).default(0),
+  costCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).default(0),
   marginBps: z.number().int().min(-9900).max(500_000).optional().nullable(),
-  salePriceCents: z.number().int().min(0).optional().nullable(),
-  promoPriceCents: z.number().int().min(0).optional().nullable(),
+  salePriceCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional().nullable(),
+  promoPriceCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional().nullable(),
   promoStartAt: z.string().trim().optional().nullable(),
   promoEndAt: z.string().trim().optional().nullable(),
-  minStockQty: z.number().int().min(0).default(0),
-  currentStockQty: z.number().int().min(0).default(0),
+  minStockQty: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_QTY).default(0),
+  currentStockQty: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_QTY).default(0),
   storeLocation: z.string().trim().max(100).optional().nullable(),
   ncm: z.string().trim().max(16).optional().nullable(),
   cest: z.string().trim().max(16).optional().nullable(),
@@ -214,6 +215,7 @@ export function registerCatalogProductRoutes(app: FastifyInstance, prisma: Prism
           children: {where: {active: true}, orderBy: {name: 'asc'}},
         },
         orderBy: [{parentId: 'asc'}, {name: 'asc'}],
+        take: 500,
       });
 
       return reply.status(200).send({items});
@@ -411,6 +413,7 @@ export function registerCatalogProductRoutes(app: FastifyInstance, prisma: Prism
         where,
         include: PRODUCT_INCLUDE,
         orderBy: [{updatedAt: 'desc'}, {name: 'asc'}],
+        take: 500,
       });
 
       let serialized = rows.map(serializeProduct);
@@ -436,6 +439,7 @@ export function registerCatalogProductRoutes(app: FastifyInstance, prisma: Prism
         where: {active: true},
         include: PRODUCT_INCLUDE,
         orderBy: {name: 'asc'},
+        take: 5000,
       });
 
       const headers = [
@@ -748,14 +752,19 @@ export function registerCatalogProductRoutes(app: FastifyInstance, prisma: Prism
           }
         }
 
-        await tx.productBarcode.deleteMany({where: {productId: id}});
-        await tx.productVariant.deleteMany({where: {productId: id}});
-        await tx.catalogPhoto.deleteMany({where: {productId: id}});
-
+        const variantSkus = new Set<string>();
         for (const v of data.variants) {
           const vSku = v.sku.trim().toUpperCase();
+          if (vSku === sku || variantSkus.has(vSku)) {
+            throw new AppError({
+              code: ErrorCode.CONFLICT,
+              message: `SKU de variação duplicado: ${vSku}.`,
+              statusCode: 409,
+            });
+          }
+          variantSkus.add(vSku);
           const dupVar = await tx.productVariant.findUnique({where: {sku: vSku}});
-          if (dupVar) {
+          if (dupVar && dupVar.productId !== id) {
             throw new AppError({
               code: ErrorCode.CONFLICT,
               message: `O SKU de variação ${vSku} já está cadastrado em outro item.`,
@@ -763,6 +772,10 @@ export function registerCatalogProductRoutes(app: FastifyInstance, prisma: Prism
             });
           }
         }
+
+        await tx.productBarcode.deleteMany({where: {productId: id}});
+        await tx.productVariant.deleteMany({where: {productId: id}});
+        await tx.catalogPhoto.deleteMany({where: {productId: id}});
 
         const saved = await tx.product.update({
           where: {id},
@@ -781,7 +794,8 @@ export function registerCatalogProductRoutes(app: FastifyInstance, prisma: Prism
             promoStartAt,
             promoEndAt,
             minStockQty: data.minStockQty,
-            currentStockQty: data.currentStockQty,
+            // MED-01: edição cadastral preserva currentStockQty atual (ajustes auditados devem usar /api/v1/inventory/movements)
+            currentStockQty: before.currentStockQty,
             storeLocation: data.storeLocation || null,
             ncm: data.ncm || null,
             cest: data.cest || null,

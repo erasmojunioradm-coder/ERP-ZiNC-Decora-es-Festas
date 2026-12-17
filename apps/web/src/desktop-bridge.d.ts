@@ -2,6 +2,7 @@ export interface DesktopModeConfig {
   mode: 'server' | 'client' | null;
   serverAddress: string;
   port: number;
+  localOnly?: boolean;
 }
 
 export interface DesktopDiagnosticContext {
@@ -16,7 +17,7 @@ export interface ZincDesktopBridge {
   isElectron: boolean;
   platform: string;
   getConfig: () => Promise<DesktopModeConfig>;
-  setServerMode: () => Promise<{ok: boolean; url: string; error?: string}>;
+  setServerMode: (options?: {localOnly?: boolean}) => Promise<{ok: boolean; url: string; error?: string}>;
   testClientConnection: (address: string) => Promise<{
     ok: boolean;
     message: string;

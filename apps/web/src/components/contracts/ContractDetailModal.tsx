@@ -597,8 +597,8 @@ export function ContractDetailModal({contractId, onClose}: ContractDetailModalPr
                         1. Enviar para Assinatura via Link + Código de Confirmação
                       </h3>
                       <p className="text-xs text-slate-500">
-                        Gera um link exclusivo e um código de 6 dígitos para enviar no WhatsApp ou
-                        e-mail do cliente.
+                        Gera um link exclusivo e um código de confirmação de 8 caracteres para enviar
+                        no WhatsApp ou e-mail do cliente.
                       </p>
                     </div>
                     <div className="flex items-center gap-2">

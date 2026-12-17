@@ -163,7 +163,24 @@ export const SYSTEM_CONSTANTS = {
   APP_VERSION: '0.1.0',
   DEFAULT_PORT: 4320,
   DATA_DIR_NAME: 'ZINC-Decoracoes',
+  MAX_MONEY_CENTS: 1_000_000_000,
+  MAX_QTY: 1_000_000,
+  MAX_ITEMS_ARRAY: 300,
+  MAX_UPLOAD_BASE64_LENGTH: 7_500_000,
+  MAX_XML_BYTES: 2 * 1024 * 1024,
+  MAX_IMPORT_BYTES: 5 * 1024 * 1024,
+  MAX_IMPORT_ROWS: 1000,
 } as const;
+
+export function sanitizeFilenameForHeader(raw: string | null | undefined, fallback = 'documento'): string {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/_{2,}/g, '_')
+    .replace(/^[_.-]+|[_.-]+$/g, '')
+    .slice(0, 80);
+  return cleaned || fallback;
+}
 
 export interface HealthResponse {
   ok: boolean;

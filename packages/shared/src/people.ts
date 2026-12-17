@@ -157,7 +157,15 @@ export interface ParsedSpreadsheet {
 /**
  * Parser CSV compatível com vírgula ou ponto-e-vírgula, aspas duplas e BOM UTF-8.
  */
+const MAX_CSV_CHARS = 5 * 1024 * 1024;
+const MAX_SPREADSHEET_ROWS = 10_000;
+const MAX_XLSX_COMPRESSED_BYTES = 5 * 1024 * 1024;
+const MAX_XLSX_DECOMPRESSED_BYTES = 10 * 1024 * 1024;
+
 export function parseCsvText(rawText: string): ParsedSpreadsheet {
+  if (rawText.length > MAX_CSV_CHARS) {
+    throw new Error('O arquivo CSV excede o tamanho máximo permitido (5 MB).');
+  }
   const clean = rawText.replace(/^\uFEFF/, '');
   const lines: string[] = [];
   let current = '';
@@ -178,6 +186,9 @@ export function parseCsvText(rawText: string): ParsedSpreadsheet {
       if (ch === '\r' && next === '\n') i++;
       if (current.trim().length > 0) {
         lines.push(current);
+        if (lines.length > MAX_SPREADSHEET_ROWS + 1) {
+          throw new Error(`O arquivo CSV excede o limite de ${MAX_SPREADSHEET_ROWS} linhas por importação.`);
+        }
       }
       current = '';
     } else {
@@ -186,6 +197,9 @@ export function parseCsvText(rawText: string): ParsedSpreadsheet {
   }
   if (current.trim().length > 0) {
     lines.push(current);
+    if (lines.length > MAX_SPREADSHEET_ROWS + 1) {
+      throw new Error(`O arquivo CSV excede o limite de ${MAX_SPREADSHEET_ROWS} linhas por importação.`);
+    }
   }
 
   if (lines.length === 0) {
@@ -368,10 +382,39 @@ export function generateXlsxBytes(
  * Lê a primeira planilha de um arquivo .xlsx real sem depender de APIs do navegador.
  */
 export function parseXlsxBytes(bytes: Uint8Array): ParsedSpreadsheet {
-  const entries = unzipSync(bytes);
+  if (bytes.byteLength > MAX_XLSX_COMPRESSED_BYTES) {
+    throw new Error('O arquivo Excel (.xlsx) excede o tamanho máximo permitido (5 MB).');
+  }
+
+  let totalDecompressed = 0;
+  let entryCount = 0;
+  const entries = unzipSync(bytes, {
+    filter: (file) => {
+      entryCount += 1;
+      if (entryCount > 256) {
+        throw new Error('Arquivo .xlsx contém entradas ZIP em excesso.');
+      }
+      const isNeeded =
+        file.name === 'xl/sharedStrings.xml' ||
+        /^xl\/worksheets\/sheet\d+\.xml$/i.test(file.name);
+      if (!isNeeded) return false;
+      if (file.originalSize > MAX_XLSX_DECOMPRESSED_BYTES) {
+        throw new Error('Planilha .xlsx excede o limite de segurança após descompressão (10 MB).');
+      }
+      totalDecompressed += file.originalSize;
+      if (totalDecompressed > MAX_XLSX_DECOMPRESSED_BYTES) {
+        throw new Error('Conteúdo total do arquivo .xlsx excede o limite de segurança (10 MB).');
+      }
+      return true;
+    },
+  });
+
   const sharedStringsRaw = entries['xl/sharedStrings.xml']
     ? strFromU8(entries['xl/sharedStrings.xml']!)
     : '';
+  if (sharedStringsRaw.length > MAX_XLSX_DECOMPRESSED_BYTES) {
+    throw new Error('Conteúdo de textos do arquivo .xlsx excede o limite permitido.');
+  }
 
   const sharedStrings: string[] = [];
   if (sharedStringsRaw) {
@@ -382,6 +425,9 @@ export function parseXlsxBytes(bytes: Uint8Array): ParsedSpreadsheet {
         decodeXmlEntities(t[1] ?? ''),
       );
       sharedStrings.push(textParts.join(''));
+      if (sharedStrings.length > 200_000) {
+        throw new Error('Quantidade excessiva de células em sharedStrings.');
+      }
     }
   }
 
@@ -395,6 +441,9 @@ export function parseXlsxBytes(bytes: Uint8Array): ParsedSpreadsheet {
   }
 
   const sheetXml = strFromU8(entries[sheetEntryKey]!);
+  if (sheetXml.length > MAX_XLSX_DECOMPRESSED_BYTES) {
+    throw new Error('A planilha selecionada excede o tamanho XML permitido (10 MB).');
+  }
   const matrix: string[][] = [];
 
   const rowMatches = sheetXml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g);
@@ -410,6 +459,7 @@ export function parseXlsxBytes(bytes: Uint8Array): ParsedSpreadsheet {
 
       const refMatch = attrs.match(/\br="([A-Z]+)\d+"/i);
       const colIdx = refMatch?.[1] ? colLettersToIndex(refMatch[1].toUpperCase()) : fallbackCol;
+      if (colIdx > 256) continue;
       fallbackCol = colIdx + 1;
 
       const typeMatch = attrs.match(/\bt="([^"]+)"/i);
@@ -439,6 +489,9 @@ export function parseXlsxBytes(bytes: Uint8Array): ParsedSpreadsheet {
 
     if (rowCells.some((c) => Boolean(c && c.trim()))) {
       matrix.push(rowCells);
+      if (matrix.length > MAX_SPREADSHEET_ROWS + 1) {
+        throw new Error(`A planilha .xlsx excede o limite de ${MAX_SPREADSHEET_ROWS} linhas por importação.`);
+      }
     }
   }
 

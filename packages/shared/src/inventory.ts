@@ -548,7 +548,13 @@ function parseDecimalQty(raw: string): number {
  * Parser 100% offline de XML de NF-e brasileira (<nfeProc> / <NFe> / <infNFe>).
  * Extrai emitente, cabeçalho fiscal e itens <det> para importação de compras na ZiNC.
  */
+const MAX_NFE_XML_CHARS = 2 * 1024 * 1024;
+const MAX_NFE_DET_ITEMS = 500;
+
 export function parseNfeXml(xmlText: string): ParsedNfeDocument {
+  if (xmlText.length > MAX_NFE_XML_CHARS) {
+    throw new Error('O arquivo XML da NF-e excede o limite máximo permitido (2 MB).');
+  }
   const trimmed = xmlText.trim();
   if (!trimmed || !/<(?:[\w-]+:)?infNFe\b/i.test(trimmed)) {
     throw new Error('XML inválido: tag <infNFe> da NF-e não encontrada.');
@@ -577,9 +583,15 @@ export function parseNfeXml(xmlText: string): ParsedNfeDocument {
 
   const totalCents = parseDecimalToCents(extractFirstTag(totalBlock, 'vNF'));
 
-  const detMatches = Array.from(
-    trimmed.matchAll(/<(?:[\w-]+:)?det\b([^>]*)>([\s\S]*?)<\/(?:[\w-]+:)?det>/gi),
-  );
+  const detMatches: RegExpExecArray[] = [];
+  const detRe = /<(?:[\w-]+:)?det\b([^>]*)>([\s\S]*?)<\/(?:[\w-]+:)?det>/gi;
+  let detMatch: RegExpExecArray | null;
+  while ((detMatch = detRe.exec(trimmed)) !== null) {
+    detMatches.push(detMatch);
+    if (detMatches.length > MAX_NFE_DET_ITEMS) {
+      throw new Error(`A NF-e excede o limite de ${MAX_NFE_DET_ITEMS} itens <det> suportados.`);
+    }
+  }
   if (detMatches.length === 0) {
     throw new Error('Nenhum item <det> encontrado no XML da NF-e.');
   }

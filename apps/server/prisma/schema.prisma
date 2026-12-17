@@ -133,6 +133,8 @@ model User {
   mustChangePassword Boolean   @default(false)
   failedLoginCount   Int       @default(0)
   lockedUntil        DateTime?
+  pinFailedCount     Int       @default(0)
+  pinLockedUntil     DateTime?
   active             Boolean   @default(true)
   lastLoginAt        DateTime?
   createdAt          DateTime  @default(now())
@@ -1619,6 +1621,7 @@ model Contract {
   signTokenHash          String?   @unique
   signCodeHash           String?
   signTokenExpiresAt     DateTime?
+  signAttempts           Int       @default(0)
   signatureMethod        String?
   signedAt               DateTime?
   signedIp               String?
@@ -1761,6 +1764,7 @@ model PosCashMovement {
 model PosSale {
   id                 String    @id @default(uuid())
   code               String    @unique
+  clientRequestId    String?   @unique
   status             String    @default("COMPLETED")
   kind               String    @default("SALE")
   sessionId          String?

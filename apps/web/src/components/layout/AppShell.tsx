@@ -23,9 +23,26 @@ export function AppShell({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
 
+  const canFetchOperationalSummary = Boolean(
+    user &&
+      (user.isOwner ||
+        [
+          'dashboard:view',
+          'rentals:view',
+          'agenda:view',
+          'sales:view',
+          'pos:operate',
+          'contracts:view',
+          'orders:view',
+          'rentals:catalog',
+          'inventory:view',
+          'approvals:manage',
+        ].some((perm) => user.permissions.includes(perm))),
+  );
+
   const summaryQuery = useQuery({
     queryKey: ['rental-operational-summary'],
-    enabled: Boolean(user) && serverOnline,
+    enabled: canFetchOperationalSummary && serverOnline,
     refetchInterval: 60_000,
     queryFn: () => apiFetch<OperationalSummaryResponse>('/api/v1/rentals/operational-summary'),
   });

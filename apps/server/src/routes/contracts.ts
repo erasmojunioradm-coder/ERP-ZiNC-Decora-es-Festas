@@ -1,6 +1,6 @@
 import type {Prisma, PrismaClient} from '@prisma/client';
 import type {FastifyInstance} from 'fastify';
-import {createHash, randomBytes, randomInt, randomUUID, timingSafeEqual} from 'node:crypto';
+import {createHash, randomBytes, randomUUID, timingSafeEqual} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -22,6 +22,7 @@ import {
   parseIsoDateParts,
   RENTAL_DELIVERY_MODE_LABELS,
   shiftIsoDateDays,
+  SYSTEM_CONSTANTS,
   todayIsoDateSP,
   type ContractSignatureMethod,
   type ContractStatus,
@@ -33,6 +34,10 @@ import {
 import {z} from 'zod';
 import type {DataPaths} from '../paths.js';
 import {writeAuditLog} from '../security/audit.js';
+import {generateContractConfirmationCode} from '../security/crypto.js';
+import {isAllowedCorsOrigin} from '../security/origin.js';
+import {MemoryRateLimiter} from '../security/rate-limit.js';
+import {runSerializedWriteTx} from '../security/tx-lock.js';
 import {allocateNextSequenceCode, requireAnyPermission} from './catalog-helpers.js';
 import {checkAvailabilityAndResolveUnits, decodePngForPdf} from './rental-availability.js';
 import {createRentalFinanceEntryTx} from './rental-finance-helper.js';
@@ -164,9 +169,9 @@ const createContractSchema = z.object({
   installmentCount: z.number().int().min(1).max(24).default(1),
   firstDueDate: isoDateSchema.optional().nullable(),
   lateFeeRuleText: z.string().trim().max(240).optional().nullable(),
-  extraClauseIds: z.array(z.string().trim()).optional(),
+  extraClauseIds: z.array(z.string().trim()).max(SYSTEM_CONSTANTS.MAX_ITEMS_ARRAY).optional(),
   bodyOverride: z.string().trim().min(20).max(30000).optional().nullable(),
-  items: z.array(contractItemInputSchema).optional(),
+  items: z.array(contractItemInputSchema).max(SYSTEM_CONSTANTS.MAX_ITEMS_ARRAY).optional(),
 });
 
 const updateContractDraftSchema = z.object({
@@ -185,7 +190,7 @@ const updateContractDraftSchema = z.object({
   installmentCount: z.number().int().min(1).max(24).optional(),
   firstDueDate: isoDateSchema.optional().nullable(),
   lateFeeRuleText: z.string().trim().max(240).optional().nullable(),
-  extraClauseIds: z.array(z.string().trim()).optional(),
+  extraClauseIds: z.array(z.string().trim()).max(SYSTEM_CONSTANTS.MAX_ITEMS_ARRAY).optional(),
   reason: z.string().trim().max(300).optional().nullable(),
 });
 
@@ -209,8 +214,11 @@ const signInPersonSchema = z.object({
 
 const uploadPhysicalSchema = z.object({
   fileName: z.string().trim().min(1).max(180),
-  mimeType: z.string().trim().toLowerCase(),
-  dataBase64: z.string().min(16, 'Arquivo assinado inválido ou vazio.'),
+  mimeType: z.string().trim().toLowerCase().max(80),
+  dataBase64: z
+    .string()
+    .min(16, 'Arquivo assinado inválido ou vazio.')
+    .max(SYSTEM_CONSTANTS.MAX_UPLOAD_BASE64_LENGTH, 'Arquivo digitalizado excede o limite de tamanho.'),
   signerName: z.string().trim().max(140).optional().nullable(),
   signerDocument: z.string().trim().max(30).optional().nullable(),
   notes: z.string().trim().max(500).optional().nullable(),
@@ -219,7 +227,11 @@ const uploadPhysicalSchema = z.object({
 });
 
 const publicSignSchema = z.object({
-  confirmationCode: z.string().trim().min(4, 'Informe o código de confirmação.').max(16),
+  confirmationCode: z
+    .string()
+    .trim()
+    .min(8, 'Informe o código de confirmação de 8 caracteres.')
+    .max(16),
   signerName: z.string().trim().min(2, 'Informe seu nome completo.').max(140),
   signerDocument: z.string().trim().max(30).optional().nullable(),
   acceptTerms: z.literal(true, 'Confirme a leitura integral e o aceite dos termos.'),
@@ -233,7 +245,7 @@ const addendumSchema = z.object({
   newPickupTime: timeHHmmSchema.optional(),
   newReturnDate: isoDateSchema.optional().nullable(),
   newReturnTime: timeHHmmSchema.optional(),
-  items: z.array(contractItemInputSchema).min(1).optional(),
+  items: z.array(contractItemInputSchema).min(1).max(SYSTEM_CONSTANTS.MAX_ITEMS_ARRAY).optional(),
   discountCents: z.number().int().min(0).max(100_000_000).optional(),
   serviceFeeCents: z.number().int().min(0).max(100_000_000).optional(),
   depositCents: z.number().int().min(0).max(100_000_000).optional(),
@@ -692,26 +704,6 @@ function buildChecklistFromItems(
   return lines;
 }
 
-// Rate limiter em memória para endpoints públicos de assinatura remota
-const publicRateLimitMap = new Map<string, {count: number; resetAt: number}>();
-
-function checkPublicSignRateLimit(key: string): void {
-  const now = Date.now();
-  const entry = publicRateLimitMap.get(key);
-  if (!entry || entry.resetAt <= now) {
-    publicRateLimitMap.set(key, {count: 1, resetAt: now + 10 * 60_000});
-    return;
-  }
-  entry.count += 1;
-  if (entry.count > 25) {
-    throw new AppError({
-      code: ErrorCode.RATE_LIMITED,
-      statusCode: 429,
-      message: 'Muitas tentativas em curto intervalo. Aguarde alguns minutos antes de tentar novamente.',
-    });
-  }
-}
-
 async function activateContractTx(
   tx: Prisma.TransactionClient,
   contractId: string,
@@ -859,30 +851,40 @@ async function activateContractTx(
 
     rentalOrderId = createdRental.id;
 
-    // Baixar estoque de produtos incluídos
+    // Baixar estoque de produtos incluídos com verificação atômica
     for (const it of items) {
       if (it.itemType === 'PRODUCT' && it.productId) {
-        const prod = await tx.product.findUnique({where: {id: it.productId}});
-        if (prod) {
-          const nextStock = Math.max(0, prod.currentStockQty - it.quantity);
-          await tx.product.update({where: {id: prod.id}, data: {currentStockQty: nextStock}});
-          await tx.stockMovement.create({
-            data: {
-              itemScope: 'PRODUCT',
-              productId: prod.id,
-              movementType: 'SALE_OUT',
-              quantityDelta: -it.quantity,
-              balanceAfter: nextStock,
-              unitCostCents: prod.costCents,
-              reason: `Contrato ${contract.code} / Reserva ${rentalCode}`,
-              documentRef: contract.code,
-              originType: 'RENTAL_ORDER',
-              originId: createdRental.id,
-              actorUserId: actor.userId,
-              actorName: actor.name,
-            },
+        const prodUpdate = await tx.product.updateMany({
+          where: {id: it.productId, currentStockQty: {gte: it.quantity}},
+          data: {currentStockQty: {decrement: it.quantity}, lastMovedAt: new Date()},
+        });
+        if (prodUpdate.count !== 1) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: `Estoque insuficiente para "${it.name}" ao ativar contrato.`,
           });
         }
+        const prod = await tx.product.findUniqueOrThrow({
+          where: {id: it.productId},
+          select: {currentStockQty: true, costCents: true},
+        });
+        await tx.stockMovement.create({
+          data: {
+            itemScope: 'PRODUCT',
+            productId: it.productId,
+            movementType: 'SALE_OUT',
+            quantityDelta: -it.quantity,
+            balanceAfter: prod.currentStockQty,
+            unitCostCents: prod.costCents,
+            reason: `Contrato ${contract.code} / Reserva ${rentalCode}`,
+            documentRef: contract.code,
+            originType: 'RENTAL_ORDER',
+            originId: createdRental.id,
+            actorUserId: actor.userId,
+            actorName: actor.name,
+          },
+        });
       }
     }
 
@@ -1084,6 +1086,42 @@ export function registerContractRoutes(
 ): void {
   const canView = requireAnyPermission(prisma, ['contracts:view', 'contracts:edit']);
   const canEdit = requireAnyPermission(prisma, ['contracts:edit']);
+
+  const publicSignIpLimiter = new MemoryRateLimiter({
+    maxAttempts: 25,
+    windowMs: 10 * 60_000,
+    maxEntries: 5000,
+  });
+  const publicSignTokenLimiter = new MemoryRateLimiter({
+    maxAttempts: 20,
+    windowMs: 10 * 60_000,
+    maxEntries: 5000,
+  });
+  publicSignIpLimiter.startCleanupInterval(5 * 60 * 1000);
+  publicSignTokenLimiter.startCleanupInterval(5 * 60 * 1000);
+  app.addHook('onClose', async () => {
+    publicSignIpLimiter.stopCleanupInterval();
+    publicSignTokenLimiter.stopCleanupInterval();
+  });
+
+  function checkPublicSignRateLimit(ip: string, tokenHash: string, scope: 'get' | 'post' | 'pdf'): void {
+    const ipDecision = publicSignIpLimiter.consume(`${scope}:ip:${ip || 'unknown'}`);
+    if (!ipDecision.allowed) {
+      throw new AppError({
+        code: ErrorCode.RATE_LIMITED,
+        statusCode: 429,
+        message: 'Muitas tentativas em curto intervalo. Aguarde alguns minutos antes de tentar novamente.',
+      });
+    }
+    const tokenDecision = publicSignTokenLimiter.consume(`${scope}:token:${tokenHash.slice(0, 24)}`);
+    if (!tokenDecision.allowed) {
+      throw new AppError({
+        code: ErrorCode.RATE_LIMITED,
+        statusCode: 429,
+        message: 'Muitas tentativas para este link de contrato. Aguarde alguns minutos ou solicite novo envio.',
+      });
+    }
+  }
 
   // 1. Biblioteca de Cláusulas
   app.get('/api/v1/contracts/clauses', {preHandler: canView}, async (request, reply) => {
@@ -2008,8 +2046,8 @@ export function registerContractRoutes(
     });
 
     const updated = await prisma.$transaction(async (tx) => {
-      const saved = await tx.contract.update({
-        where: {id},
+      const claimed = await tx.contract.updateMany({
+        where: {id, status: existing.status, versionNumber: existing.versionNumber},
         data: {
           templateId: data.templateId ?? existing.templateId,
           versionNumber: nextVersion,
@@ -2035,6 +2073,14 @@ export function registerContractRoutes(
             : {}),
         },
       });
+      if (claimed.count !== 1) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'O contrato foi modificado simultaneamente por outra operação. Recarregue e tente novamente.',
+        });
+      }
+      const saved = await tx.contract.findUniqueOrThrow({where: {id}});
 
       await tx.contractVersion.create({
         data: {
@@ -2099,11 +2145,34 @@ export function registerContractRoutes(
         });
       }
 
+      let validatedBaseWebUrl: string | null = null;
+      if (parsed.data.baseWebUrl) {
+        let parsedUrl: URL;
+        try {
+          parsedUrl = new URL(parsed.data.baseWebUrl);
+        } catch {
+          throw new AppError({
+            code: ErrorCode.VALIDATION_ERROR,
+            message: 'URL base inválida para geração do link de assinatura.',
+          });
+        }
+        if (
+          (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') ||
+          !isAllowedCorsOrigin(parsedUrl.origin)
+        ) {
+          throw new AppError({
+            code: ErrorCode.VALIDATION_ERROR,
+            message: 'Origem não permitida para geração do link público de assinatura.',
+          });
+        }
+        validatedBaseWebUrl = parsedUrl.origin;
+      }
+
       const actor = request.authUser!;
       const company = await prisma.company.findUnique({where: {id: 'zinc-loja-unica'}});
       const rawToken = randomBytes(24).toString('base64url');
       const signTokenHash = sha256Hex(rawToken);
-      const confirmationCode = String(randomInt(100000, 999999));
+      const confirmationCode = generateContractConfirmationCode(8);
       const signCodeHash = sha256Hex(`${existing.id}:${confirmationCode}`);
       const expiresAt = new Date(Date.now() + parsed.data.expiresInDays * 86_400_000);
 
@@ -2116,12 +2185,13 @@ export function registerContractRoutes(
           signTokenHash,
           signCodeHash,
           signTokenExpiresAt: expiresAt,
+          signAttempts: 0,
         },
       });
 
       const signPath = `/#/assinar-contrato/${rawToken}`;
       const baseOrigin =
-        parsed.data.baseWebUrl?.replace(/\/+$/, '') ||
+        validatedBaseWebUrl ||
         process.env.APP_URL?.replace(/\/+$/, '') ||
         `http://${request.headers.host || '127.0.0.1:3000'}`;
       const signUrl = `${baseOrigin}${signPath}`;
@@ -2202,10 +2272,10 @@ export function registerContractRoutes(
         `${existing.contentHashSha256 || existing.renderedBody}|SCREEN_PAD|${parsed.data.signerName}|${signedAt.toISOString()}|${sha256Hex(parsed.data.signatureImageDataUrl)}`,
       );
 
-      const result = await prisma.$transaction(async (tx) => {
+      const result = await runSerializedWriteTx(prisma, async (tx) => {
         const nextVersion = existing.versionNumber + 1;
-        await tx.contract.update({
-          where: {id},
+        const claimed = await tx.contract.updateMany({
+          where: {id, status: {in: ['DRAFT', 'AWAITING_SIGNATURE']}, signedAt: null},
           data: {
             versionNumber: nextVersion,
             signatureMethod: 'SCREEN_PAD',
@@ -2217,8 +2287,16 @@ export function registerContractRoutes(
             signatureImageDataUrl: parsed.data.signatureImageDataUrl,
             signedDocumentHash,
             signCodeHash: null,
+            signAttempts: 0,
           },
         });
+        if (claimed.count !== 1) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: 'Este contrato já foi assinado ou alterado simultaneamente.',
+          });
+        }
 
         await tx.contractVersion.create({
           data: {
@@ -2343,7 +2421,7 @@ export function registerContractRoutes(
 
       let result;
       try {
-        result = await prisma.$transaction(async (tx) => {
+        result = await runSerializedWriteTx(prisma, async (tx) => {
           const att = await tx.attachment.create({
             data: {
               entityType: 'CONTRACT',
@@ -2360,8 +2438,8 @@ export function registerContractRoutes(
           });
 
           const nextVersion = existing.versionNumber + 1;
-          await tx.contract.update({
-            where: {id},
+          const claimed = await tx.contract.updateMany({
+            where: {id, status: {in: ['DRAFT', 'AWAITING_SIGNATURE', 'ACTIVE']}},
             data: {
               versionNumber: nextVersion,
               signatureMethod: 'PHYSICAL_UPLOAD',
@@ -2373,8 +2451,16 @@ export function registerContractRoutes(
               physicalAttachmentName: safeName,
               signedDocumentHash,
               signCodeHash: null,
+              signAttempts: 0,
             },
           });
+          if (claimed.count !== 1) {
+            throw new AppError({
+              code: ErrorCode.CONFLICT,
+              statusCode: 409,
+              message: 'Status do contrato alterado simultaneamente; upload não aplicado.',
+            });
+          }
 
           await tx.contractVersion.create({
             data: {
@@ -2497,7 +2583,7 @@ export function registerContractRoutes(
       installmentCount: nextInstallmentCount,
     });
 
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await runSerializedWriteTx(prisma, async (tx) => {
       // 1. Se houver RentalOrder vinculada ainda antes de devolução/encerramento, revalidar e atualizar reservas
       if (existing.rentalOrderId) {
         const order = await tx.rentalOrder.findUnique({
@@ -2725,8 +2811,12 @@ export function registerContractRoutes(
         },
       });
 
-      const updatedContract = await tx.contract.update({
-        where: {id: existing.id},
+      const claimedContract = await tx.contract.updateMany({
+        where: {
+          id: existing.id,
+          versionNumber: existing.versionNumber,
+          status: {in: ['ACTIVE', 'AWAITING_SIGNATURE']},
+        },
         data: {
           versionNumber: nextVersion,
           pickupDate: nextPickupDate,
@@ -2748,6 +2838,16 @@ export function registerContractRoutes(
           renderedBody: nextRenderedBody,
           contentHashSha256,
         },
+      });
+      if (claimedContract.count !== 1) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'O contrato foi alterado simultaneamente por outra operação.',
+        });
+      }
+      const updatedContract = await tx.contract.findUniqueOrThrow({
+        where: {id: existing.id},
         include: {
           _count: {select: {addenda: true, versions: true}},
         },
@@ -2814,24 +2914,34 @@ export function registerContractRoutes(
     }
 
     const actor = request.authUser!;
-    const updated = await prisma.contract.update({
-      where: {id},
-      data: {
-        status: 'COMPLETED',
-        completedAt: new Date(),
-      },
-    });
-
-    await writeAuditLog(prisma, {
-      actorUserId: actor.userId,
-      actorName: actor.name,
-      actorRole: actor.roleName,
-      action: 'CONTRACT_COMPLETED',
-      entityType: 'Contract',
-      entityId: updated.id,
-      summary: `Contrato ${updated.code} concluído.`,
-      ipAddress: request.ip,
-      requestId: request.id,
+    const updated = await prisma.$transaction(async (tx) => {
+      const claimed = await tx.contract.updateMany({
+        where: {id, status: 'ACTIVE'},
+        data: {
+          status: 'COMPLETED',
+          completedAt: new Date(),
+        },
+      });
+      if (claimed.count !== 1) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'Este contrato já foi concluído ou alterado simultaneamente.',
+        });
+      }
+      const saved = await tx.contract.findUniqueOrThrow({where: {id}});
+      await writeAuditLog(tx, {
+        actorUserId: actor.userId,
+        actorName: actor.name,
+        actorRole: actor.roleName,
+        action: 'CONTRACT_COMPLETED',
+        entityType: 'Contract',
+        entityId: saved.id,
+        summary: `Contrato ${saved.code} concluído.`,
+        ipAddress: request.ip,
+        requestId: request.id,
+      });
+      return saved;
     });
 
     const todayIso = todayIsoDateSP();
@@ -2883,18 +2993,36 @@ export function registerContractRoutes(
             });
           }
           if (['RESERVED', 'SEPARATED'].includes(order.status)) {
+            const claimedOrder = await tx.rentalOrder.updateMany({
+              where: {id: order.id, status: {in: ['RESERVED', 'SEPARATED']}},
+              data: {
+                status: 'CANCELLED',
+                cancelledAt: new Date(),
+                cancellationReason: `Distrato do contrato ${existing.code}: ${data.reason}`,
+              },
+            });
+            if (claimedOrder.count !== 1) {
+              throw new AppError({
+                code: ErrorCode.CONFLICT,
+                statusCode: 409,
+                message: 'A locação vinculada mudou de status simultaneamente.',
+              });
+            }
             await tx.rentalUnitAllocation.updateMany({
               where: {rentalOrderId: order.id},
               data: {status: 'RELEASED'},
             });
             for (const it of order.items) {
               if (it.itemType === 'PRODUCT' && it.productId) {
-                const prod = await tx.product.findUnique({where: {id: it.productId}});
+                const prod = await tx.product.findUnique({
+                  where: {id: it.productId},
+                  select: {id: true, costCents: true},
+                });
                 if (prod) {
-                  const nextStock = prod.currentStockQty + it.quantity;
-                  await tx.product.update({
+                  const updatedProd = await tx.product.update({
                     where: {id: prod.id},
-                    data: {currentStockQty: nextStock},
+                    data: {currentStockQty: {increment: it.quantity}, lastMovedAt: new Date()},
+                    select: {currentStockQty: true},
                   });
                   await tx.stockMovement.create({
                     data: {
@@ -2902,7 +3030,7 @@ export function registerContractRoutes(
                       productId: prod.id,
                       movementType: 'RETURN_IN',
                       quantityDelta: it.quantity,
-                      balanceAfter: nextStock,
+                      balanceAfter: updatedProd.currentStockQty,
                       unitCostCents: prod.costCents,
                       reason: `Distrato do contrato ${existing.code}`,
                       documentRef: existing.code,
@@ -2915,14 +3043,6 @@ export function registerContractRoutes(
                 }
               }
             }
-            await tx.rentalOrder.update({
-              where: {id: order.id},
-              data: {
-                status: 'CANCELLED',
-                cancelledAt: new Date(),
-                cancellationReason: `Distrato do contrato ${existing.code}: ${data.reason}`,
-              },
-            });
             await tx.rentalOrderEvent.create({
               data: {
                 rentalOrderId: order.id,
@@ -2998,8 +3118,8 @@ export function registerContractRoutes(
       const nextRenderedBody = `${existing.renderedBody}\n${distratoSummary}`;
       const contentHashSha256 = sha256Hex(`${nextRenderedBody}|CANCELLED`);
 
-      const saved = await tx.contract.update({
-        where: {id},
+      const claimedCancel = await tx.contract.updateMany({
+        where: {id, status: {notIn: ['CANCELLED', 'COMPLETED']}},
         data: {
           status: 'CANCELLED',
           versionNumber: nextVersion,
@@ -3010,8 +3130,17 @@ export function registerContractRoutes(
           renderedBody: nextRenderedBody,
           contentHashSha256,
           signCodeHash: null,
+          signAttempts: 0,
         },
       });
+      if (claimedCancel.count !== 1) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'Contrato já concluído, cancelado ou modificado simultaneamente.',
+        });
+      }
+      const saved = await tx.contract.findUniqueOrThrow({where: {id}});
 
       await tx.contractVersion.create({
         data: {
@@ -3215,7 +3344,7 @@ export function registerContractRoutes(
   app.get('/api/v1/public/contracts/:token', async (request, reply) => {
     const {token} = request.params as {token: string};
     const tokenHash = sha256Hex(token);
-    checkPublicSignRateLimit(`get:${request.ip}:${tokenHash.slice(0, 12)}`);
+    checkPublicSignRateLimit(request.ip, tokenHash, 'get');
 
     const [contract, company] = await Promise.all([
       prisma.contract.findUnique({
@@ -3309,7 +3438,7 @@ export function registerContractRoutes(
   app.post('/api/v1/public/contracts/:token/sign', async (request, reply) => {
     const {token} = request.params as {token: string};
     const tokenHash = sha256Hex(token);
-    checkPublicSignRateLimit(`post:${request.ip}:${tokenHash.slice(0, 12)}`);
+    checkPublicSignRateLimit(request.ip, tokenHash, 'post');
 
     const parsed = publicSignSchema.safeParse(request.body);
     if (!parsed.success) {
@@ -3353,22 +3482,41 @@ export function registerContractRoutes(
         message: 'Este link de assinatura expirou. Solicite um novo envio à loja.',
       });
     }
-    if (!contract.signCodeHash) {
+    if (!contract.signCodeHash || contract.signAttempts >= 5) {
       throw new AppError({
         code: ErrorCode.CONFLICT,
         statusCode: 409,
-        message: 'Código de confirmação indisponível para este contrato.',
+        message:
+          'Código de confirmação invalidado ou indisponível após múltiplas tentativas incorretas. Solicite um novo link e código à loja.',
       });
     }
 
-    const candidateHash = sha256Hex(`${contract.id}:${parsed.data.confirmationCode.trim()}`);
+    const normalizedCode = parsed.data.confirmationCode.trim().toUpperCase();
+    const candidateHash = sha256Hex(`${contract.id}:${normalizedCode}`);
     const aBuf = Buffer.from(candidateHash, 'hex');
     const bBuf = Buffer.from(contract.signCodeHash, 'hex');
     if (aBuf.length !== bBuf.length || !timingSafeEqual(aBuf, bBuf)) {
+      const bumped = await prisma.contract.update({
+        where: {id: contract.id},
+        data: {signAttempts: {increment: 1}},
+        select: {signAttempts: true},
+      });
+      if (bumped.signAttempts >= 5) {
+        await prisma.contract.updateMany({
+          where: {id: contract.id, signAttempts: {gte: 5}},
+          data: {signCodeHash: null},
+        });
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message:
+            'Código de confirmação invalidado após 5 tentativas incorretas. Solicite um novo link e código à loja.',
+        });
+      }
       throw new AppError({
         code: ErrorCode.FORBIDDEN,
         statusCode: 403,
-        message: 'Código de confirmação incorreto. Verifique o código enviado pela loja.',
+        message: `Código de confirmação incorreto (${bumped.signAttempts}/5). Verifique o código enviado pela loja.`,
       });
     }
 
@@ -3381,10 +3529,14 @@ export function registerContractRoutes(
       `${contract.contentHashSha256 || contract.renderedBody}|LINK_TOKEN|${parsed.data.signerName}|${signedAt.toISOString()}|${request.ip}`,
     );
 
-    const updated = await prisma.$transaction(async (tx) => {
+    const updated = await runSerializedWriteTx(prisma, async (tx) => {
       const nextVersion = contract.versionNumber + 1;
-      await tx.contract.update({
-        where: {id: contract.id},
+      const claimed = await tx.contract.updateMany({
+        where: {
+          id: contract.id,
+          status: 'AWAITING_SIGNATURE',
+          signedAt: null,
+        },
         data: {
           versionNumber: nextVersion,
           signatureMethod: 'LINK_TOKEN',
@@ -3396,8 +3548,17 @@ export function registerContractRoutes(
           signatureImageDataUrl: parsed.data.signatureImageDataUrl ?? null,
           signedDocumentHash,
           signCodeHash: null,
+          signAttempts: 0,
         },
       });
+
+      if (claimed.count !== 1) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'Este contrato já foi assinado ou alterado simultaneamente.',
+        });
+      }
 
       await tx.contractVersion.create({
         data: {
@@ -3451,7 +3612,7 @@ export function registerContractRoutes(
   app.get('/api/v1/public/contracts/:token/pdf', async (request, reply) => {
     const {token} = request.params as {token: string};
     const tokenHash = sha256Hex(token);
-    checkPublicSignRateLimit(`pdf:${request.ip}:${tokenHash.slice(0, 12)}`);
+    checkPublicSignRateLimit(request.ip, tokenHash, 'pdf');
 
     const contract = await prisma.contract.findUnique({
       where: {signTokenHash: tokenHash},

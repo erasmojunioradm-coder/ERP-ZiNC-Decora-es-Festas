@@ -7,6 +7,7 @@ import path from 'node:path';
 import {
   AppError,
   ErrorCode,
+  sanitizeDiagnosticText,
   SYSTEM_CONSTANTS,
   toUTCISO,
   type HealthResponse,
@@ -14,6 +15,10 @@ import {
 import {CURRENT_SCHEMA_VERSION, initializeDatabase, type DatabaseContext} from './db.js';
 import {appendServerLog} from './diagnostics/logger.js';
 import {resolveServerPort} from './paths.js';
+import {requireAuth} from './security/auth-middleware.js';
+import {startMaintenanceScheduler} from './security/maintenance.js';
+import {isAllowedCorsOrigin} from './security/origin.js';
+import {ensurePendingSetupToken} from './security/setup-token.js';
 import {registerAuthRoutes} from './routes/auth.js';
 import {registerAttachmentRoutes} from './routes/attachments.js';
 import {registerCatalogKitsAndServicesRoutes} from './routes/catalog-kits-services.js';
@@ -65,55 +70,9 @@ const MIME_TYPES: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
 };
 
-function getConfiguredAppHostname(): string | null {
-  const appUrl = process.env.APP_URL?.trim();
-  if (!appUrl) return null;
-  try {
-    return new URL(appUrl).hostname.toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
-function getRequestHostname(requestHostHeader: string | string[] | undefined): string | null {
-  const raw = Array.isArray(requestHostHeader) ? requestHostHeader[0] : requestHostHeader;
-  if (!raw) return null;
-  const first = raw.split(',')[0]?.trim().toLowerCase() ?? '';
-  if (!first) return null;
-  return first.replace(/:\d+$/, '');
-}
-
-function isAllowedCorsOrigin(
-  origin: string | undefined,
-  requestHostHeader?: string | string[],
-): boolean {
-  if (!origin) return true; // Mesmo host, curl ou fastify.inject
-  if (origin === 'null') return false; // Bloqueia origem falsificável via <iframe sandbox>
-  if (origin.startsWith('file://')) return true; // Electron Desktop empacotado
-  try {
-    const parsed = new URL(origin);
-    const host = parsed.hostname.toLowerCase();
-    const configuredHost = getConfiguredAppHostname();
-    const requestHost = getRequestHostname(requestHostHeader);
-
-    if (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host.endsWith('.local') ||
-      host.startsWith('192.168.') ||
-      host.startsWith('10.') ||
-      (configuredHost !== null && host === configuredHost) ||
-      (requestHost !== null && host === requestHost)
-    ) {
-      return true;
-    }
-    if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(host)) {
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
+function resolveTrustProxy(): boolean {
+  const raw = process.env.ZINC_TRUST_PROXY?.trim().toLowerCase();
+  return raw === '1' || raw === 'true';
 }
 
 export async function createZincServer(options: ServerOptions = {}): Promise<ZincServerInstance> {
@@ -121,10 +80,21 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
   const db = await initializeDatabase(options.dataDir);
   const staticDir = options.staticDir ?? process.env.ZINC_STATIC_DIR;
 
+  const [initialCompany, initialOwnerCount] = await Promise.all([
+    db.prisma.company.findUnique({where: {id: 'zinc-loja-unica'}, select: {setupCompleted: true}}),
+    db.prisma.user.count({where: {isOwner: true}}),
+  ]);
+  if (!initialCompany?.setupCompleted || initialOwnerCount === 0) {
+    const setupToken = ensurePendingSetupToken(db.paths.setupTokenFile);
+    if (options.logger !== false && process.env.NODE_ENV !== 'test') {
+      console.log(`[zinc-server] Token de instalação (setup remoto): ${setupToken}`);
+    }
+  }
+
   const app = Fastify({
     logger: options.logger ?? false,
     bodyLimit: 8 * 1024 * 1024, // Suportar logotipo e anexos (imagens/PDF até 5MB)
-    trustProxy: true,
+    trustProxy: resolveTrustProxy(),
     genReqId: (req) => {
       const clientReqId = req.headers['x-request-id'];
       if (typeof clientReqId === 'string' && /^[a-zA-Z0-9_-]{8,64}$/.test(clientReqId.trim())) {
@@ -139,13 +109,18 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
   await app.register(cors, {
     delegator: (req, callback) => {
       const originHeader = typeof req.headers?.origin === 'string' ? req.headers.origin : undefined;
-      const reqHost = req.headers?.['x-forwarded-host'] ?? req.headers?.host;
-      const allowed = isAllowedCorsOrigin(originHeader, reqHost);
+      const allowed = isAllowedCorsOrigin(originHeader);
 
       callback(null, {
         origin: allowed,
         credentials: true,
-        allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Request-Id'],
+        allowedHeaders: [
+          'Content-Type',
+          'Authorization',
+          'X-Requested-With',
+          'X-Request-Id',
+          'X-Zinc-Setup-Token',
+        ],
         exposedHeaders: ['X-Request-Id'],
       });
     },
@@ -164,21 +139,25 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
 
   app.addHook('onResponse', async (request, reply) => {
     if (!request.url.startsWith('/api/')) return;
+    const rawPath = request.url.split('?')[0] || '';
+    const safePath = request.routeOptions?.url || sanitizeDiagnosticText(rawPath, 300);
     appendServerLog(db.paths.logsDir, {
       level: reply.statusCode >= 500 ? 'error' : reply.statusCode >= 400 ? 'warn' : 'info',
       event: 'http_request',
       requestId: request.id,
       method: request.method,
-      path: request.url,
+      path: safePath,
       statusCode: reply.statusCode,
       durationMs: Math.round(reply.elapsedTime),
-      message: `${request.method} ${request.url.split('?')[0]} -> ${reply.statusCode}`,
+      message: `${request.method} ${safePath} -> ${reply.statusCode}`,
       actorName: request.authUser?.name,
     });
   });
 
   app.setErrorHandler((error, request, reply) => {
     const requestId = request.id;
+    const safePath =
+      request.routeOptions?.url || sanitizeDiagnosticText(request.url.split('?')[0] || '', 300);
 
     if (error instanceof AppError) {
       void recordServerDiagnosticError({
@@ -188,7 +167,7 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
         code: error.code,
         httpStatus: error.statusCode,
         method: request.method,
-        path: request.url,
+        path: safePath,
         message: error.message,
         stack: error.stack,
         body: request.body,
@@ -220,7 +199,7 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
       code,
       httpStatus: statusCode,
       method: request.method,
-      path: request.url,
+      path: safePath,
       message: rawTechnicalMessage,
       stack: error instanceof Error ? error.stack : undefined,
       body: request.body,
@@ -278,7 +257,7 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
     }
   });
 
-  app.get('/api/v1/system/status', async (_request, reply) => {
+  app.get('/api/v1/system/status', {preHandler: requireAuth(db.prisma)}, async (_request, reply) => {
     const schemaMeta = await db.prisma.systemMeta.findUnique({
       where: {key: 'schemaVersion'},
     });
@@ -303,7 +282,7 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
   });
 
   // Rotas de autenticação, primeiro acesso, empresa, pessoas, anexos, perfis, auditoria e diagnóstico
-  registerAuthRoutes(app, db.prisma);
+  registerAuthRoutes(app, db.prisma, db.paths);
   registerCompanyRoutes(app, db.prisma);
   registerEmployeeAndUserRoutes(app, db.prisma);
   registerRolesAuditAndSettingsRoutes(app, db.prisma);
@@ -357,7 +336,10 @@ export async function createZincServer(options: ServerOptions = {}): Promise<Zin
     });
   }
 
+  const maintenance = startMaintenanceScheduler(db.prisma);
+
   const close = async () => {
+    maintenance.stop();
     await app.close();
     await db.prisma.$disconnect();
   };

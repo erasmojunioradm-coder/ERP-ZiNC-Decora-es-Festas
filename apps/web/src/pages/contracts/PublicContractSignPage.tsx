@@ -120,7 +120,7 @@ export function PublicContractSignPage() {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
-          confirmationCode: confirmationCode.trim(),
+          confirmationCode: confirmationCode.trim().toUpperCase(),
           signerName: signerName.trim(),
           signerDocument: signerDocument.trim() || null,
           acceptTerms,
@@ -148,8 +148,8 @@ export function PublicContractSignPage() {
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    if (!confirmationCode.trim() || confirmationCode.trim().length < 4) {
-      setFormError('Informe o código de confirmação enviado pela loja.');
+    if (!confirmationCode.trim() || confirmationCode.trim().length < 8) {
+      setFormError('Informe o código de confirmação de 8 caracteres enviado pela loja.');
       return;
     }
     if (signerName.trim().length < 2) {
@@ -369,8 +369,8 @@ export function PublicContractSignPage() {
                   Confirmar e Assinar Contrato
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Digite o código de 6 dígitos enviado pela loja no seu WhatsApp/e-mail e assine
-                  abaixo.
+                  Digite o código de confirmação de 8 caracteres enviado pela loja no seu
+                  WhatsApp/e-mail e assine abaixo.
                 </p>
               </div>
             </div>
@@ -384,16 +384,17 @@ export function PublicContractSignPage() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Código de confirmação (6 dígitos) *
+                  Código de confirmação (8 caracteres) *
                 </label>
                 <input
                   type="text"
-                  inputMode="numeric"
+                  autoCapitalize="characters"
+                  autoComplete="one-time-code"
                   maxLength={12}
                   value={confirmationCode}
-                  onChange={(e) => setConfirmationCode(e.target.value)}
-                  placeholder="Ex: 482910"
-                  className="w-full min-h-[42px] rounded-xl border border-slate-200 px-3 font-mono text-sm tracking-widest dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  onChange={(e) => setConfirmationCode(e.target.value.toUpperCase())}
+                  placeholder="Ex: 4K9M7P2X"
+                  className="w-full min-h-[42px] rounded-xl border border-slate-200 px-3 font-mono text-sm uppercase tracking-widest dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                 />
               </div>
               <div>

@@ -2,6 +2,7 @@ import type {PrismaClient} from '@prisma/client';
 import type {FastifyReply, FastifyRequest} from 'fastify';
 import {ALL_PERMISSION_KEYS, AppError, ErrorCode} from '@zinc/shared';
 import {hashToken} from './crypto.js';
+import {isAllowedCorsOrigin, isSameServerHostOrigin} from './origin.js';
 
 export const SESSION_COOKIE_NAME = 'zinc_session';
 
@@ -32,10 +33,6 @@ declare module 'fastify' {
 }
 
 export function isHttpsRequest(request: FastifyRequest): boolean {
-  const xfProto = request.headers['x-forwarded-proto'];
-  if (typeof xfProto === 'string' && xfProto.split(',')[0]?.trim().toLowerCase() === 'https') {
-    return true;
-  }
   return request.protocol === 'https';
 }
 
@@ -88,24 +85,15 @@ function verifyCookieOrigin(request: FastifyRequest): boolean {
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
     return true;
   }
-  if (request.headers['x-requested-with'] === 'ZiNC-Web') {
-    return true;
-  }
-  const originHeader = request.headers.origin;
-  const hostHeader =
-    (typeof request.headers['x-forwarded-host'] === 'string'
-      ? request.headers['x-forwarded-host']
-      : request.headers.host) ?? '';
 
-  if (originHeader && hostHeader) {
-    try {
-      const parsed = new URL(originHeader);
-      return parsed.host === hostHeader;
-    } catch {
-      return false;
-    }
+  const originHeader = request.headers.origin;
+  if (typeof originHeader !== 'string' || !originHeader.trim() || originHeader === 'null') {
+    return false;
   }
-  return false;
+
+  // O Fastify resolve request.host respeitando a política configurada de trustProxy.
+  const requestHost = typeof request.host === 'string' ? request.host : request.headers.host;
+  return isAllowedCorsOrigin(originHeader) || isSameServerHostOrigin(originHeader, requestHost);
 }
 
 export function computeEffectivePermissions(params: {
@@ -197,13 +185,16 @@ export async function resolveActorFromRequest(
   request.authUser = actor;
   request.authSource = source;
 
-  // Atualizar lastSeenAt sem bloquear
-  void prisma.session
-    .update({
-      where: {id: session.id},
-      data: {lastSeenAt: new Date()},
-    })
-    .catch(() => undefined);
+  // Atualiza lastSeenAt no máximo a cada 3 minutos para evitar escrita excessiva no SQLite
+  const nowMs = Date.now();
+  if (nowMs - session.lastSeenAt.getTime() >= 3 * 60 * 1000) {
+    void prisma.session
+      .update({
+        where: {id: session.id},
+        data: {lastSeenAt: new Date(nowMs)},
+      })
+      .catch(() => undefined);
+  }
 
   return actor;
 }

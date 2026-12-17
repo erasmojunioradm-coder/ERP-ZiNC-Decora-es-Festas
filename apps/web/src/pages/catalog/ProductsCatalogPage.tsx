@@ -843,15 +843,20 @@ export function ProductsCatalogPage() {
                       onChangeCents={handleSalePriceChange}
                     />
                   </FormField>
-                  <FormField label="Estoque atual" className="sm:col-span-2">
+                  <FormField
+                    label="Estoque atual"
+                    hint={form.id ? 'Ajustes de saldo via Estoque' : undefined}
+                    className="sm:col-span-2"
+                  >
                     <input
                       type="number"
                       min={0}
                       value={form.currentStockQty}
+                      disabled={Boolean(form.id)}
                       onChange={(e) =>
                         setForm((p) => ({...p, currentStockQty: Math.max(0, Number(e.target.value) || 0)}))
                       }
-                      className={`${inputCls} font-mono tabular-nums`}
+                      className={`${inputCls} font-mono tabular-nums disabled:bg-slate-100 disabled:text-slate-500 dark:disabled:bg-slate-800`}
                     />
                   </FormField>
                   <FormField label="Estoque mínimo" className="sm:col-span-2">

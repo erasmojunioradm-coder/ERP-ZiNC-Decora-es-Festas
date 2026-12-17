@@ -19,6 +19,8 @@ import {
   generateInstallmentSchedule,
   interpolateContractTemplate,
   parseIsoDateParts,
+  sanitizeFilenameForHeader,
+  SYSTEM_CONSTANTS,
   todayIsoDateSP,
   type CustomOrderDeliveryMode,
   type CustomOrderPdfKind,
@@ -28,6 +30,7 @@ import {
 } from '@zinc/shared';
 import {z} from 'zod';
 import {writeAuditLog} from '../security/audit.js';
+import {runSerializedWriteTx} from '../security/tx-lock.js';
 import {allocateNextSequenceCode, requireAnyPermission} from './catalog-helpers.js';
 
 const isoDateSchema = z
@@ -110,7 +113,7 @@ const createCustomOrderSchema = z.object({
   firstDueDate: isoDateSchema.optional().nullable(),
   extraCostCents: z.number().int().min(0).max(500_000_000).default(0),
   notes: z.string().trim().max(2000).optional().nullable(),
-  materials: z.array(initialMaterialSchema).default([]),
+  materials: z.array(initialMaterialSchema).max(SYSTEM_CONSTANTS.MAX_ITEMS_ARRAY).default([]),
 });
 
 const updateCustomOrderSchema = z.object({
@@ -359,7 +362,7 @@ export async function createCustomOrderFinanceEntryTx(
 
     await tx.financeAccount.update({
       where: {id: account.id},
-      data: {balanceCents: account.balanceCents + signalInst.amountCents},
+      data: {balanceCents: {increment: signalInst.amountCents}},
     });
 
     await tx.financeCashMovement.create({
@@ -438,20 +441,38 @@ async function consumeMaterialTx(
     lot = foundLot;
   }
 
-  const nextBalance = cons.currentStockQty - params.quantityUsed;
-  await tx.consumableItem.update({
-    where: {id: cons.id},
+  const consUpdate = await tx.consumableItem.updateMany({
+    where: {id: cons.id, currentStockQty: {gte: params.quantityUsed}},
     data: {
-      currentStockQty: nextBalance,
+      currentStockQty: {decrement: params.quantityUsed},
       lastMovedAt: new Date(),
     },
   });
+  if (consUpdate.count !== 1) {
+    throw new AppError({
+      code: ErrorCode.CONFLICT,
+      statusCode: 409,
+      message: `Saldo insuficiente de "${cons.name}" ao registrar consumo.`,
+    });
+  }
+  const refreshedCons = await tx.consumableItem.findUniqueOrThrow({
+    where: {id: cons.id},
+    select: {currentStockQty: true},
+  });
+  const nextBalance = refreshedCons.currentStockQty;
 
   if (lot) {
-    await tx.inventoryLot.update({
-      where: {id: lot.id},
-      data: {remainingQty: lot.remainingQty - params.quantityUsed},
+    const lotUpdate = await tx.inventoryLot.updateMany({
+      where: {id: lot.id, remainingQty: {gte: params.quantityUsed}},
+      data: {remainingQty: {decrement: params.quantityUsed}},
     });
+    if (lotUpdate.count !== 1) {
+      throw new AppError({
+        code: ErrorCode.CONFLICT,
+        statusCode: 409,
+        message: `Saldo insuficiente no lote ${lot.lotCode}.`,
+      });
+    }
   }
 
   const cost = calculateConsumableUsageCostCents({
@@ -1049,7 +1070,7 @@ export function registerCustomOrderRoutes(app: FastifyInstance, prisma: PrismaCl
       extraCostCents: data.extraCostCents,
     });
 
-    const created = await prisma.$transaction(async (tx) => {
+    const created = await runSerializedWriteTx(prisma, async (tx) => {
       const code = await allocateNextSequenceCode(tx, 'ENCOMENDA', 'ENC-', 6);
 
       const order = await tx.customOrder.create({
@@ -1191,7 +1212,7 @@ export function registerCustomOrderRoutes(app: FastifyInstance, prisma: PrismaCl
     const actor = request.authUser!;
     const todayIso = todayIsoDateSP();
 
-    const updated = await prisma.$transaction(async (tx) => {
+    const updated = await runSerializedWriteTx(prisma, async (tx) => {
       const existing = await tx.customOrder.findUnique({where: {id}});
       if (!existing) {
         throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Encomenda não encontrada.'});
@@ -1361,7 +1382,7 @@ export function registerCustomOrderRoutes(app: FastifyInstance, prisma: PrismaCl
     const actor = request.authUser!;
     const todayIso = todayIsoDateSP();
 
-    const updated = await prisma.$transaction(async (tx) => {
+    const updated = await runSerializedWriteTx(prisma, async (tx) => {
       const order = await tx.customOrder.findUnique({where: {id}});
       if (!order) {
         throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Encomenda não encontrada.'});
@@ -1432,22 +1453,32 @@ export function registerCustomOrderRoutes(app: FastifyInstance, prisma: PrismaCl
       } else if (data.toStage === 'CANCELLED') {
         stageData.cancelledAt = now;
         stageData.cancellationReason = data.cancellationReason?.trim() ?? 'Cancelado pelo operador';
-        if (data.cancelOpenFinance && order.financeEntryId) {
-          await tx.financeInstallment.updateMany({
-            where: {
-              entryId: order.financeEntryId,
-              status: {in: ['OPEN', 'OVERDUE']},
-              paidCents: 0,
-            },
-            data: {status: 'CANCELLED'},
-          });
-        }
       }
 
-      const saved = await tx.customOrder.update({
-        where: {id},
+      const claimed = await tx.customOrder.updateMany({
+        where: {id, stage: order.stage},
         data: stageData,
       });
+      if (claimed.count !== 1) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'A etapa da encomenda foi alterada simultaneamente por outra operação.',
+        });
+      }
+
+      if (data.toStage === 'CANCELLED' && data.cancelOpenFinance && order.financeEntryId) {
+        await tx.financeInstallment.updateMany({
+          where: {
+            entryId: order.financeEntryId,
+            status: {in: ['OPEN', 'OVERDUE']},
+            paidCents: 0,
+          },
+          data: {status: 'CANCELLED'},
+        });
+      }
+
+      const saved = await tx.customOrder.findUniqueOrThrow({where: {id}});
 
       const fromLabel =
         CUSTOM_ORDER_STAGE_META[order.stage as CustomOrderStage]?.label ?? order.stage;
@@ -1505,7 +1536,7 @@ export function registerCustomOrderRoutes(app: FastifyInstance, prisma: PrismaCl
     const actor = request.authUser!;
     const todayIso = todayIsoDateSP();
 
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await runSerializedWriteTx(prisma, async (tx) => {
       const order = await tx.customOrder.findUnique({where: {id}});
       if (!order) {
         throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Encomenda não encontrada.'});
@@ -1577,7 +1608,7 @@ export function registerCustomOrderRoutes(app: FastifyInstance, prisma: PrismaCl
       const actor = request.authUser!;
       const todayIso = todayIsoDateSP();
 
-      const result = await prisma.$transaction(async (tx) => {
+      const result = await runSerializedWriteTx(prisma, async (tx) => {
         const order = await tx.customOrder.findUnique({where: {id}});
         if (!order) {
           throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Encomenda não encontrada.'});
@@ -1600,23 +1631,34 @@ export function registerCustomOrderRoutes(app: FastifyInstance, prisma: PrismaCl
           });
         }
 
-        const cons = await tx.consumableItem.findUniqueOrThrow({
+        const claimReversal = await tx.customOrderMaterial.updateMany({
+          where: {id: material.id, customOrderId: order.id, reversedAt: null},
+          data: {
+            reversedAt: new Date(),
+            reversedByName: actor.name,
+          },
+        });
+        if (claimReversal.count !== 1) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: 'Este consumo de material já foi estornado ao estoque.',
+          });
+        }
+
+        const updatedCons = await tx.consumableItem.update({
           where: {id: material.consumableId},
+          data: {currentStockQty: {increment: material.quantityUsed}, lastMovedAt: new Date()},
+          select: {id: true, location: true, currentStockQty: true},
         });
-        const nextBalance = cons.currentStockQty + material.quantityUsed;
-        await tx.consumableItem.update({
-          where: {id: cons.id},
-          data: {currentStockQty: nextBalance, lastMovedAt: new Date()},
-        });
+        const cons = updatedCons;
+        const nextBalance = updatedCons.currentStockQty;
 
         if (material.lotId) {
-          const lot = await tx.inventoryLot.findUnique({where: {id: material.lotId}});
-          if (lot) {
-            await tx.inventoryLot.update({
-              where: {id: lot.id},
-              data: {remainingQty: lot.remainingQty + material.quantityUsed},
-            });
-          }
+          await tx.inventoryLot.updateMany({
+            where: {id: material.lotId},
+            data: {remainingQty: {increment: material.quantityUsed}},
+          });
         }
 
         await tx.stockMovement.create({
@@ -1635,14 +1677,6 @@ export function registerCustomOrderRoutes(app: FastifyInstance, prisma: PrismaCl
             originId: order.id,
             actorUserId: actor.userId,
             actorName: actor.name,
-          },
-        });
-
-        await tx.customOrderMaterial.update({
-          where: {id: material.id},
-          data: {
-            reversedAt: new Date(),
-            reversedByName: actor.name,
           },
         });
 
@@ -1699,7 +1733,7 @@ export function registerCustomOrderRoutes(app: FastifyInstance, prisma: PrismaCl
       const actor = request.authUser!;
       const todayIso = todayIsoDateSP();
 
-      const updated = await prisma.$transaction(async (tx) => {
+      const updated = await runSerializedWriteTx(prisma, async (tx) => {
         const order = await tx.customOrder.findUnique({where: {id}});
         if (!order) {
           throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Encomenda não encontrada.'});
@@ -1783,14 +1817,25 @@ export function registerCustomOrderRoutes(app: FastifyInstance, prisma: PrismaCl
               },
             });
 
-            await tx.financeInstallment.update({
-              where: {id: inst.id},
+            const instClaim = await tx.financeInstallment.updateMany({
+              where: {
+                id: inst.id,
+                paidCents: inst.paidCents,
+                status: {notIn: ['PAID', 'CANCELLED']},
+              },
               data: {
                 paidCents: nextPaid,
                 status: isFullyPaid ? 'PAID' : 'PARTIAL',
                 settledAt: isFullyPaid ? new Date() : inst.settledAt,
               },
             });
+            if (instClaim.count !== 1) {
+              throw new AppError({
+                code: ErrorCode.CONFLICT,
+                statusCode: 409,
+                message: 'Parcela alterada simultaneamente por outra operação.',
+              });
+            }
 
             await tx.financeCashMovement.create({
               data: {
@@ -1814,15 +1859,19 @@ export function registerCustomOrderRoutes(app: FastifyInstance, prisma: PrismaCl
 
           await tx.financeAccount.update({
             where: {id: account.id},
-            data: {balanceCents: account.balanceCents + amountToApply},
+            data: {balanceCents: {increment: amountToApply}},
           });
         }
 
         const nextPaidTotal = Math.min(order.totalCents, order.signalPaidCents + amountToApply);
         const nextRemaining = Math.max(0, order.totalCents - nextPaidTotal);
 
-        const saved = await tx.customOrder.update({
-          where: {id: order.id},
+        const orderClaim = await tx.customOrder.updateMany({
+          where: {
+            id: order.id,
+            remainingCents: order.remainingCents,
+            signalPaidCents: order.signalPaidCents,
+          },
           data: {
             financeEntryId,
             signalPaidCents: nextPaidTotal,
@@ -1831,6 +1880,14 @@ export function registerCustomOrderRoutes(app: FastifyInstance, prisma: PrismaCl
             accountId: account.id,
           },
         });
+        if (orderClaim.count !== 1) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: 'Saldo da encomenda atualizado simultaneamente por outra operação.',
+          });
+        }
+        const saved = await tx.customOrder.findUniqueOrThrow({where: {id: order.id}});
 
         await tx.customOrderEvent.create({
           data: {
@@ -1883,7 +1940,7 @@ export function registerCustomOrderRoutes(app: FastifyInstance, prisma: PrismaCl
       const actor = request.authUser!;
       const todayIso = todayIsoDateSP();
 
-      const result = await prisma.$transaction(async (tx) => {
+      const result = await runSerializedWriteTx(prisma, async (tx) => {
         const order = await tx.customOrder.findUnique({
           where: {id},
           include: {
@@ -2196,9 +2253,10 @@ export function registerCustomOrderRoutes(app: FastifyInstance, prisma: PrismaCl
     });
 
     const filenamePrefix = pdfKind === 'DELIVERY_PROOF' ? 'comprovante-entrega' : 'recibo-encomenda';
+    const safePdfName = sanitizeFilenameForHeader(`${filenamePrefix}-${order.code}.pdf`);
     return reply
       .header('Content-Type', 'application/pdf')
-      .header('Content-Disposition', `inline; filename="${filenamePrefix}-${order.code}.pdf"`)
+      .header('Content-Disposition', `inline; filename="${safePdfName}"`)
       .send(Buffer.from(pdfBytes));
   });
 }

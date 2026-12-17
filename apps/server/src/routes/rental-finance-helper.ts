@@ -203,7 +203,7 @@ export async function createRentalFinanceEntryTx(
 
     await tx.financeAccount.update({
       where: {id: account.id},
-      data: {balanceCents: account.balanceCents + delta},
+      data: {balanceCents: {increment: delta}},
     });
 
     await tx.financeCashMovement.create({

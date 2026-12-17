@@ -28,14 +28,17 @@ export function PosManagerOverrideModal({
 
   const handleConfirm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!credential.trim()) {
-      showToast({tone: 'warning', title: 'Informe o PIN ou senha do gerente/dono.'});
+    if (!email.trim() || !credential.trim()) {
+      showToast({
+        tone: 'warning',
+        title: 'Informe o e-mail e o PIN ou senha do gerente/dono.',
+      });
       return;
     }
     setSubmitting(true);
     try {
       const payload = {
-        email: email.trim() || null,
+        email: email.trim().toLowerCase(),
         credential: credential.trim(),
         action: actionType,
       };
@@ -97,10 +100,11 @@ export function PosManagerOverrideModal({
         <div className="mt-5 space-y-3">
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-              E-mail do supervisor (opcional se usar PIN único)
+              E-mail do supervisor
             </label>
             <input
               type="email"
+              required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="gerente@zincdecoracoes.local"
@@ -118,7 +122,7 @@ export function PosManagerOverrideModal({
                 autoFocus
                 value={credential}
                 onChange={(e) => setCredential(e.target.value)}
-                placeholder="Digite o PIN (4-6 dígitos) ou senha"
+                placeholder="Digite o PIN (6-8 dígitos) ou senha"
                 className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white pr-3 pl-9 text-sm text-slate-900 focus:border-violet-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
               />
             </div>
@@ -213,7 +217,7 @@ export function PosOperatorSwitchModal({
                 Troca rápida de operador
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Informe o e-mail e PIN de 4–6 dígitos do próximo atendente.
+                Informe o e-mail e PIN de operador não-administrativo do próximo atendente.
               </p>
             </div>
           </div>
@@ -243,15 +247,16 @@ export function PosOperatorSwitchModal({
           </div>
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-              PIN do PDV (4–6 dígitos)
+              PIN do PDV (6–8 dígitos ou legado)
             </label>
             <input
               type="password"
               required
               inputMode="numeric"
+              maxLength={8}
               value={pin}
-              onChange={(e) => setPin(e.target.value.replace(/\D+/g, '').slice(0, 6))}
-              placeholder="••••"
+              onChange={(e) => setPin(e.target.value.replace(/\D+/g, '').slice(0, 8))}
+              placeholder="••••••"
               className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-base tracking-widest text-slate-900 focus:border-violet-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
             />
           </div>

@@ -16,5 +16,11 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "lint": "eslint src"
+  },
+  "dependencies": {
+    "fflate": "^0.8.4"
+  },
+  "devDependencies": {
+    "vitest": "^5.1.2"
   }
 }

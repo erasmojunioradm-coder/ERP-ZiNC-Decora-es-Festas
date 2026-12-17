@@ -1122,15 +1122,15 @@ export function UsersAndRolesPage() {
                         className={inputCls}
                       />
                     </FormField>
-                    <FormField label="PIN rápido PDV (4-6 dígitos, opcional)">
+                    <FormField label="PIN rápido PDV (6 a 8 dígitos, opcional)">
                       <input
                         type="password"
-                        maxLength={6}
+                        maxLength={8}
                         value={userForm.pin}
                         onChange={(e) =>
                           setUserForm({
                             ...userForm,
-                            pin: e.target.value.replace(/\D/g, '').slice(0, 6),
+                            pin: e.target.value.replace(/\D/g, '').slice(0, 8),
                           })
                         }
                         className={`${inputCls} font-mono`}

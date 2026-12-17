@@ -30,25 +30,20 @@ export async function allocateNextSequenceCode(
   defaultPrefix: string,
   padding = 4,
 ): Promise<string> {
-  const existing = await tx.documentSequence.findUnique({where: {id: sequenceId}});
-  if (!existing) {
-    await tx.documentSequence.create({
-      data: {
-        id: sequenceId,
-        prefix: defaultPrefix,
-        nextNumber: 2,
-        padding,
-      },
-    });
-    return `${defaultPrefix}${String(1).padStart(padding, '0')}`;
-  }
-
-  const num = existing.nextNumber;
-  await tx.documentSequence.update({
+  const row = await tx.documentSequence.upsert({
     where: {id: sequenceId},
-    data: {nextNumber: num + 1},
+    create: {
+      id: sequenceId,
+      prefix: defaultPrefix,
+      nextNumber: 2,
+      padding,
+    },
+    update: {
+      nextNumber: {increment: 1},
+    },
   });
-  return `${existing.prefix}${String(num).padStart(existing.padding, '0')}`;
+  const num = row.nextNumber - 1;
+  return `${row.prefix}${String(num).padStart(row.padding, '0')}`;
 }
 
 export async function allocateNextRentalAssetCode(

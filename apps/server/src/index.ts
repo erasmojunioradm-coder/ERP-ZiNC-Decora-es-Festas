@@ -5,13 +5,15 @@ async function start(): Promise<void> {
     logger: process.env.NODE_ENV !== 'test',
   });
 
+  const host = process.env.ZINC_HOST?.trim() || '127.0.0.1';
+
   await server.app.listen({
     port: server.port,
-    host: '0.0.0.0',
+    host,
   });
 
   console.log(
-    `[zinc-server] Rodando na porta ${server.port} | Dados: ${server.db.paths.rootDir} | SQLite WAL: ${server.db.journalMode}`,
+    `[zinc-server] Rodando em http://${host}:${server.port} | Dados: ${server.db.paths.rootDir} | SQLite WAL: ${server.db.journalMode}`,
   );
 
   const shutdown = async () => {

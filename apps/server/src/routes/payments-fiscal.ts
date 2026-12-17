@@ -15,6 +15,8 @@ import {
   normalizeCreditInstallmentFeesBps,
   normalizePixKey,
   parseIsoDateParts,
+  sanitizeFilenameForHeader,
+  SYSTEM_CONSTANTS,
   TERMINAL_PROVIDER_LABELS,
   todayIsoDateSP,
   type FiscalDocumentLineItem,
@@ -28,6 +30,7 @@ import {z} from 'zod';
 import type {DataPaths} from '../paths.js';
 import {writeAuditLog} from '../security/audit.js';
 import {encryptIntegrationSecret} from '../security/crypto.js';
+import {runSerializedWriteTx} from '../security/tx-lock.js';
 import {allocateNextSequenceCode, requireAnyPermission} from './catalog-helpers.js';
 
 const providerSchema = z.enum([
@@ -85,7 +88,11 @@ const updateTerminalSchema = createTerminalSchema.partial().extend({
 
 const simulateFeeSchema = z.object({
   terminalId: z.string().trim().optional().nullable(),
-  grossAmountCents: z.number().int().positive('Informe um valor bruto positivo.'),
+  grossAmountCents: z
+    .number()
+    .int()
+    .positive('Informe um valor bruto positivo.')
+    .max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS),
   cardKind: z.enum(['DEBIT', 'CREDIT']),
   installments: z.number().int().min(1).max(12).default(1),
   debitFeeBps: z.number().int().min(0).max(2500).optional(),
@@ -98,7 +105,11 @@ const simulateFeeSchema = z.object({
 });
 
 const createPixChargeSchema = z.object({
-  amountCents: z.number().int().positive('Informe o valor da cobrança Pix.'),
+  amountCents: z
+    .number()
+    .int()
+    .positive('Informe o valor da cobrança Pix.')
+    .max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS),
   description: z.string().trim().min(2, 'Informe a descrição da cobrança.').max(140),
   pixKeyType: pixKeyTypeSchema.optional().nullable(),
   pixKey: z.string().trim().max(120).optional().nullable(),
@@ -123,7 +134,10 @@ const cancelReasonSchema = z.object({
 });
 
 const reconcileCardsSchema = z.object({
-  ids: z.array(z.string().trim().min(1)).min(1, 'Selecione ao menos uma transação para conciliar.'),
+  ids: z
+    .array(z.string().trim().min(1))
+    .min(1, 'Selecione ao menos uma transação para conciliar.')
+    .max(SYSTEM_CONSTANTS.MAX_ITEMS_ARRAY),
   launchFeeExpenseInFinance: z.boolean().default(false),
   accountId: z.string().trim().optional().nullable(),
   settlementDate: isoDateSchema.optional(),
@@ -172,8 +186,8 @@ const issueFiscalDocumentSchema = z.object({
   customerDocument: z.string().trim().max(30).optional().nullable(),
   natureOfOperation: z.string().trim().max(80).optional().nullable(),
   paymentSummaryLabel: z.string().trim().max(80).optional().nullable(),
-  globalDiscountCents: z.number().int().min(0).max(1_000_000_000).default(0),
-  items: z.array(fiscalLineItemSchema).optional(),
+  globalDiscountCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).default(0),
+  items: z.array(fiscalLineItemSchema).max(SYSTEM_CONSTANTS.MAX_ITEMS_ARRAY).optional(),
 });
 
 function formatCompanyAddress(company: {
@@ -972,28 +986,46 @@ export function registerPaymentsAndFiscalRoutes(
     }
     const data = parsed.data;
     const actor = request.authUser!;
-
-    const existing = await prisma.pixCharge.findUnique({where: {id}});
-    if (!existing) {
-      throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Cobrança Pix não encontrada.', statusCode: 404});
-    }
-    if (existing.status !== 'PENDING') {
-      throw new AppError({
-        code: ErrorCode.VALIDATION_ERROR,
-        message: 'Somente cobranças pendentes podem ser confirmadas.',
-      });
-    }
-
-    const targetAccountId =
-      data.accountId ||
-      existing.accountId ||
-      (await prisma.financeAccount.findFirst({where: {active: true}, orderBy: {isDefault: 'desc'}}))
-        ?.id ||
-      null;
-
     const settledDate = data.settledDate ?? todayIsoDateSP();
 
-    const updated = await prisma.$transaction(async (tx) => {
+    const updated = await runSerializedWriteTx(prisma, async (tx) => {
+      const existing = await tx.pixCharge.findUnique({where: {id}});
+      if (!existing) {
+        throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Cobrança Pix não encontrada.', statusCode: 404});
+      }
+      if (existing.status !== 'PENDING') {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'Somente cobranças pendentes podem ser confirmadas.',
+        });
+      }
+
+      const targetAccountId =
+        data.accountId ||
+        existing.accountId ||
+        (await tx.financeAccount.findFirst({where: {active: true}, orderBy: {isDefault: 'desc'}}))?.id ||
+        null;
+
+      const paidAt = new Date();
+      const claim = await tx.pixCharge.updateMany({
+        where: {id, status: 'PENDING'},
+        data: {
+          status: 'PAID',
+          paidAt,
+          accountId: targetAccountId,
+          confirmedByUserId: actor.userId,
+          confirmedByName: actor.name,
+        },
+      });
+      if (claim.count !== 1) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'Esta cobrança Pix já foi processada por outra requisição.',
+        });
+      }
+
       let financeEntryId: string | null = existing.financeEntryId ?? null;
 
       if (data.registerInFinance && targetAccountId && !financeEntryId) {
@@ -1006,7 +1038,6 @@ export function registerPaymentsAndFiscalRoutes(
           orderBy: {code: 'asc'},
         });
         const finCode = await allocateNextSequenceCode(tx, 'FINANCEIRO', 'FIN-', 6);
-        const now = new Date();
         const createdEntry = await tx.financeEntry.create({
           data: {
             code: finCode,
@@ -1037,7 +1068,7 @@ export function registerPaymentsAndFiscalRoutes(
             amountCents: existing.amountCents,
             paidCents: existing.amountCents,
             status: 'PAID',
-            settledAt: now,
+            settledAt: paidAt,
           },
         });
         const settlement = await tx.financeSettlement.create({
@@ -1074,19 +1105,14 @@ export function registerPaymentsAndFiscalRoutes(
           data: {balanceCents: {increment: existing.amountCents}},
         });
         financeEntryId = createdEntry.id;
+
+        await tx.pixCharge.update({
+          where: {id},
+          data: {financeEntryId},
+        });
       }
 
-      return tx.pixCharge.update({
-        where: {id},
-        data: {
-          status: 'PAID',
-          paidAt: new Date(),
-          accountId: targetAccountId,
-          financeEntryId,
-          confirmedByUserId: actor.userId,
-          confirmedByName: actor.name,
-        },
-      });
+      return tx.pixCharge.findUniqueOrThrow({where: {id}});
     });
 
     await writeAuditLog(prisma, {
@@ -1120,25 +1146,29 @@ export function registerPaymentsAndFiscalRoutes(
         message: parsed.error.issues[0]?.message ?? 'Informe o motivo do cancelamento.',
       });
     }
-    const existing = await prisma.pixCharge.findUnique({where: {id}});
-    if (!existing) {
-      throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Cobrança Pix não encontrada.', statusCode: 404});
-    }
-    if (existing.status !== 'PENDING') {
-      throw new AppError({
-        code: ErrorCode.VALIDATION_ERROR,
-        message: 'Apenas cobranças pendentes podem ser canceladas.',
-      });
-    }
-    const updated = await prisma.pixCharge.update({
-      where: {id},
-      data: {
-        status: 'CANCELLED',
-        cancelledAt: new Date(),
-        cancellationReason: parsed.data.reason,
-      },
-    });
     const actor = request.authUser!;
+    const updated = await prisma.$transaction(async (tx) => {
+      const claim = await tx.pixCharge.updateMany({
+        where: {id, status: 'PENDING'},
+        data: {
+          status: 'CANCELLED',
+          cancelledAt: new Date(),
+          cancellationReason: parsed.data.reason,
+        },
+      });
+      if (claim.count !== 1) {
+        const existing = await tx.pixCharge.findUnique({where: {id}});
+        if (!existing) {
+          throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Cobrança Pix não encontrada.', statusCode: 404});
+        }
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'Apenas cobranças pendentes podem ser canceladas.',
+        });
+      }
+      return tx.pixCharge.findUniqueOrThrow({where: {id}});
+    });
     await writeAuditLog(prisma, {
       actorUserId: actor.userId,
       actorName: actor.name,
@@ -1184,7 +1214,10 @@ export function registerPaymentsAndFiscalRoutes(
     });
     return reply
       .header('Content-Type', 'application/pdf')
-      .header('Content-Disposition', `attachment; filename="${charge.code}-pix.pdf"`)
+      .header(
+        'Content-Disposition',
+        `attachment; filename="${sanitizeFilenameForHeader(charge.code, 'pix')}-pix.pdf"`,
+      )
       .send(Buffer.from(pdfBytes));
   });
 
@@ -1200,27 +1233,46 @@ export function registerPaymentsAndFiscalRoutes(
     const data = parsed.data;
     const actor = request.authUser!;
     const settlementDate = data.settlementDate ?? todayIsoDateSP();
+    const uniqueIds = Array.from(new Set(data.ids));
 
-    const logs = await prisma.cardTransactionFeeLog.findMany({
-      where: {id: {in: data.ids}, reconciliationStatus: 'PENDING'},
-    });
-    if (logs.length === 0) {
-      throw new AppError({
-        code: ErrorCode.VALIDATION_ERROR,
-        message: 'Nenhuma transação pendente válida foi selecionada para conciliação.',
+    const result = await runSerializedWriteTx(prisma, async (tx) => {
+      const logs = await tx.cardTransactionFeeLog.findMany({
+        where: {id: {in: uniqueIds}, reconciliationStatus: 'PENDING'},
       });
-    }
+      if (logs.length === 0 || logs.length !== uniqueIds.length) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message:
+            'Uma ou mais transações selecionadas já foram conciliadas ou não estão pendentes.',
+        });
+      }
 
-    const totalFeeCents = logs.reduce((s, l) => s + l.feeCents, 0);
-    const totalGrossCents = logs.reduce((s, l) => s + l.grossAmountCents, 0);
+      const reconciledAt = new Date();
+      const claim = await tx.cardTransactionFeeLog.updateMany({
+        where: {id: {in: uniqueIds}, reconciliationStatus: 'PENDING'},
+        data: {
+          reconciliationStatus: 'RECONCILED',
+          reconciledAt,
+          reconciledByName: actor.name,
+        },
+      });
+      if (claim.count !== uniqueIds.length) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'Concorrência detectada: transações já conciliadas por outro operador.',
+        });
+      }
 
-    const targetAccountId =
-      data.accountId ||
-      (await prisma.financeAccount.findFirst({where: {active: true}, orderBy: {isDefault: 'desc'}}))
-        ?.id ||
-      null;
+      const totalFeeCents = logs.reduce((s, l) => s + l.feeCents, 0);
+      const totalGrossCents = logs.reduce((s, l) => s + l.grossAmountCents, 0);
 
-    const result = await prisma.$transaction(async (tx) => {
+      const targetAccountId =
+        data.accountId ||
+        (await tx.financeAccount.findFirst({where: {active: true}, orderBy: {isDefault: 'desc'}}))?.id ||
+        null;
+
       let expenseEntryId: string | null = null;
       let expenseEntryCode: string | null = null;
 
@@ -1300,18 +1352,12 @@ export function registerPaymentsAndFiscalRoutes(
         });
         expenseEntryId = createdExpense.id;
         expenseEntryCode = createdExpense.code;
-      }
 
-      const reconciledAt = new Date();
-      await tx.cardTransactionFeeLog.updateMany({
-        where: {id: {in: logs.map((l) => l.id)}},
-        data: {
-          reconciliationStatus: 'RECONCILED',
-          reconciledAt,
-          reconciledByName: actor.name,
-          expenseFinanceEntryId: expenseEntryId,
-        },
-      });
+        await tx.cardTransactionFeeLog.updateMany({
+          where: {id: {in: uniqueIds}},
+          data: {expenseFinanceEntryId: expenseEntryId},
+        });
+      }
 
       return {
         reconciledCount: logs.length,
@@ -1420,6 +1466,14 @@ export function registerPaymentsAndFiscalRoutes(
     const data = parsed.data;
     const actor = request.authUser!;
 
+    if (!data.posSaleId && !actor.isOwner && !actor.permissionSet.has('payments:manage')) {
+      throw new AppError({
+        code: ErrorCode.FORBIDDEN,
+        statusCode: 403,
+        message: 'Emissão fiscal avulsa exige permissão payments:manage.',
+      });
+    }
+
     const [company, config] = await Promise.all([
       prisma.company.findUnique({where: {id: 'zinc-loja-unica'}}),
       prisma.fiscalConfig.upsert({
@@ -1522,30 +1576,43 @@ export function registerPaymentsAndFiscalRoutes(
     const natureOfOperation = data.natureOfOperation?.trim() || config.natureOfOperation;
     const environment = config.environment as FiscalEnvironment;
 
-    const created = await prisma.$transaction(async (tx) => {
-      const latestCfg = await tx.fiscalConfig.findUnique({where: {id: 'zinc-fiscal-unica'}});
-      const series =
-        model === 'NFCE'
-          ? (latestCfg?.nfceSeries ?? 1)
-          : model === 'NFE'
-            ? (latestCfg?.nfeSeries ?? 1)
-            : (latestCfg?.nfseSeries ?? 1);
-      const documentNumber =
-        model === 'NFCE'
-          ? (latestCfg?.nfceNextNumber ?? 1)
-          : model === 'NFE'
-            ? (latestCfg?.nfeNextNumber ?? 1)
-            : (latestCfg?.nfseNextNumber ?? 1);
+    const created = await runSerializedWriteTx(prisma, async (tx) => {
+      if (data.posSaleId) {
+        const existingActive = await tx.fiscalDocument.findFirst({
+          where: {posSaleId: data.posSaleId, status: {not: 'CANCELLED'}},
+          select: {id: true, code: true},
+        });
+        if (existingActive) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: `Já existe documento fiscal ativo (${existingActive.code}) emitido para esta venda do PDV.`,
+          });
+        }
+      }
 
-      await tx.fiscalConfig.update({
+      const updatedCfg = await tx.fiscalConfig.update({
         where: {id: 'zinc-fiscal-unica'},
         data:
           model === 'NFCE'
-            ? {nfceNextNumber: documentNumber + 1}
+            ? {nfceNextNumber: {increment: 1}}
             : model === 'NFE'
-              ? {nfeNextNumber: documentNumber + 1}
-              : {nfseNextNumber: documentNumber + 1},
+              ? {nfeNextNumber: {increment: 1}}
+              : {nfseNextNumber: {increment: 1}},
       });
+
+      const series =
+        model === 'NFCE'
+          ? updatedCfg.nfceSeries
+          : model === 'NFE'
+            ? updatedCfg.nfeSeries
+            : updatedCfg.nfseSeries;
+      const documentNumber =
+        model === 'NFCE'
+          ? updatedCfg.nfceNextNumber - 1
+          : model === 'NFE'
+            ? updatedCfg.nfeNextNumber - 1
+            : updatedCfg.nfseNextNumber - 1;
 
       const code = await allocateNextSequenceCode(tx, 'DOC_FISCAL', 'NFD-', 6);
       const now = new Date();
@@ -1648,24 +1715,35 @@ export function registerPaymentsAndFiscalRoutes(
         message: parsed.error.issues[0]?.message ?? 'Informe a justificativa do cancelamento.',
       });
     }
-    const existing = await prisma.fiscalDocument.findUnique({where: {id}});
-    if (!existing) {
-      throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Documento fiscal não encontrado.', statusCode: 404});
-    }
-    if (existing.status === 'CANCELLED') {
-      throw new AppError({code: ErrorCode.VALIDATION_ERROR, message: 'Este documento já foi cancelado.'});
-    }
 
     const actor = request.authUser!;
-    const updated = await prisma.fiscalDocument.update({
-      where: {id},
-      data: {
-        status: 'CANCELLED',
-        cancelledAt: new Date(),
-        cancellationReason: parsed.data.reason,
-        cancelledByUserId: actor.userId,
-        cancelledByName: actor.name,
-      },
+    const updated = await prisma.$transaction(async (tx) => {
+      const claim = await tx.fiscalDocument.updateMany({
+        where: {id, status: {not: 'CANCELLED'}},
+        data: {
+          status: 'CANCELLED',
+          cancelledAt: new Date(),
+          cancellationReason: parsed.data.reason,
+          cancelledByUserId: actor.userId,
+          cancelledByName: actor.name,
+        },
+      });
+      if (claim.count !== 1) {
+        const existing = await tx.fiscalDocument.findUnique({where: {id}});
+        if (!existing) {
+          throw new AppError({
+            code: ErrorCode.NOT_FOUND,
+            message: 'Documento fiscal não encontrado.',
+            statusCode: 404,
+          });
+        }
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'Este documento já foi cancelado.',
+        });
+      }
+      return tx.fiscalDocument.findUniqueOrThrow({where: {id}});
     });
 
     await writeAuditLog(prisma, {
@@ -1733,7 +1811,10 @@ export function registerPaymentsAndFiscalRoutes(
 
     return reply
       .header('Content-Type', 'application/pdf')
-      .header('Content-Disposition', `attachment; filename="${doc.code}-danfe.pdf"`)
+      .header(
+        'Content-Disposition',
+        `attachment; filename="${sanitizeFilenameForHeader(doc.code, 'danfe')}-danfe.pdf"`,
+      )
       .send(Buffer.from(pdfBytes));
   });
 }

@@ -1,20 +1,38 @@
-import {app, BrowserWindow, dialog, ipcMain, Menu} from 'electron';
+import {app, BrowserWindow, dialog, ipcMain, Menu, shell} from 'electron';
 import {spawn, type ChildProcess} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {sanitizeDiagnosticText, SYSTEM_CONSTANTS, type HealthResponse} from '@zinc/shared';
+import {assertTrustedSender, buildEmbeddedServerEnv} from './ipc-security.js';
+import {classifyDesktopUrl} from './window-policy.js';
 
 interface DesktopConfig {
   mode: 'server' | 'client' | null;
   serverAddress: string;
   port: number;
+  localOnly: boolean;
 }
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let mainWindow: BrowserWindow | null = null;
 let serverProcess: ChildProcess | null = null;
+let allowedNavigationOrigin: string | null = null;
+let isStoppingServerManually = false;
+let isAppQuitting = false;
+let isHandlingServerCrash = false;
+const serverRestartTimestamps: number[] = [];
+
+const SERVER_CRASH_WINDOW_MS = 5 * 60 * 1000;
+const MAX_SERVER_AUTO_RESTARTS = 3;
+
+class WrongPortServiceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'WrongPortServiceError';
+  }
+}
 
 function getConfigFilePath(): string {
   return path.join(app.getPath('userData'), 'desktop-config.json');
@@ -27,6 +45,7 @@ function readConfig(): DesktopConfig {
       mode: null,
       serverAddress: `127.0.0.1:${SYSTEM_CONSTANTS.DEFAULT_PORT}`,
       port: SYSTEM_CONSTANTS.DEFAULT_PORT,
+      localOnly: false,
     };
   }
   try {
@@ -35,12 +54,14 @@ function readConfig(): DesktopConfig {
       mode: raw.mode === 'server' || raw.mode === 'client' ? raw.mode : null,
       serverAddress: raw.serverAddress || `127.0.0.1:${SYSTEM_CONSTANTS.DEFAULT_PORT}`,
       port: typeof raw.port === 'number' ? raw.port : SYSTEM_CONSTANTS.DEFAULT_PORT,
+      localOnly: Boolean(raw.localOnly),
     };
   } catch {
     return {
       mode: null,
       serverAddress: `127.0.0.1:${SYSTEM_CONSTANTS.DEFAULT_PORT}`,
       port: SYSTEM_CONSTANTS.DEFAULT_PORT,
+      localOnly: false,
     };
   }
 }
@@ -149,8 +170,16 @@ async function waitForLocalServer(port: number): Promise<HealthResponse> {
   for (let attempt = 0; attempt < 40; attempt++) {
     try {
       const health = await checkServerHealth(target);
+      if (health.service !== 'zinc-server') {
+        throw new WrongPortServiceError(
+          `A porta ${port} já está ocupada por outro programa (${health.service || 'serviço desconhecido'}) que não é o servidor da ZiNC Decorações & Festas. Encerre o outro aplicativo ou altere ZINC_PORT.`,
+        );
+      }
       if (health.ok) return health;
-    } catch {
+    } catch (err) {
+      if (err instanceof WrongPortServiceError) {
+        throw err;
+      }
       // Aguardar servidor iniciar
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
@@ -158,7 +187,72 @@ async function waitForLocalServer(port: number): Promise<HealthResponse> {
   throw new Error('O servidor local demorou demais para responder.');
 }
 
-async function startEmbeddedServer(port: number): Promise<HealthResponse> {
+async function handleUnexpectedServerExit(code: number | null, signal: string | null): Promise<void> {
+  if (isStoppingServerManually || isAppQuitting || isHandlingServerCrash) {
+    return;
+  }
+  const cfg = readConfig();
+  if (cfg.mode !== 'server') {
+    return;
+  }
+
+  isHandlingServerCrash = true;
+  try {
+    const now = Date.now();
+    while (
+      serverRestartTimestamps.length > 0 &&
+      now - serverRestartTimestamps[0]! > SERVER_CRASH_WINDOW_MS
+    ) {
+      serverRestartTimestamps.shift();
+    }
+
+    if (serverRestartTimestamps.length < MAX_SERVER_AUTO_RESTARTS) {
+      serverRestartTimestamps.push(now);
+      const attemptNum = serverRestartTimestamps.length;
+      appendDesktopLog(
+        'warn',
+        'embedded_server_auto_restart',
+        `Servidor embutido encerrou inesperadamente (código ${code ?? 'n/a'}, sinal ${signal ?? 'n/a'}). Tentativa automática ${attemptNum}/${MAX_SERVER_AUTO_RESTARTS}.`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      try {
+        const health = await startEmbeddedServer(cfg.port, cfg.localOnly);
+        if (mainWindow) {
+          const url = `http://127.0.0.1:${cfg.port}/?firstSetup=${health.hasCompany ? '0' : '1'}`;
+          allowedNavigationOrigin = new URL(url).origin;
+          await mainWindow.loadURL(url);
+        }
+        return;
+      } catch (restartErr) {
+        const errMsg = restartErr instanceof Error ? restartErr.message : String(restartErr);
+        appendDesktopLog('error', 'embedded_server_auto_restart_failed', errMsg);
+      }
+    }
+
+    const choice = await dialog.showMessageBox({
+      type: 'error',
+      title: 'Servidor local interrompido',
+      message: 'O servidor interno da ZiNC Decorações & Festas parou de funcionar.',
+      detail: `Código de saída: ${code ?? 'desconhecido'}. Você pode tentar reiniciar o servidor manualmente agora ou trocar o modo deste computador.`,
+      buttons: ['Reiniciar servidor agora', 'Trocar modo (Servidor / Cliente)', 'Fechar aplicativo'],
+    });
+
+    if (choice.response === 0) {
+      serverRestartTimestamps.length = 0;
+      await launchActiveMode();
+    } else if (choice.response === 1) {
+      stopEmbeddedServer();
+      saveConfig({...cfg, mode: null});
+      await openModeChooser();
+    } else {
+      app.quit();
+    }
+  } finally {
+    isHandlingServerCrash = false;
+  }
+}
+
+async function startEmbeddedServer(port: number, localOnly = false): Promise<HealthResponse> {
   if (serverProcess) {
     return waitForLocalServer(port);
   }
@@ -170,33 +264,59 @@ async function startEmbeddedServer(port: number): Promise<HealthResponse> {
     throw new Error(`Arquivo do servidor não encontrado: ${entry}`);
   }
 
-  serverProcess = spawn(process.execPath, [entry], {
-    env: {
-      ...process.env,
-      ELECTRON_RUN_AS_NODE: '1',
-      ZINC_PORT: String(port),
-      ZINC_DATA_DIR: dataDir,
-      ZINC_STATIC_DIR: staticDir,
-      NODE_ENV: 'production',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
+  // Verificar antes de subir se a porta já está respondendo outro serviço
+  try {
+    const existing = await checkServerHealth(`http://127.0.0.1:${port}`);
+    if (existing.service !== 'zinc-server') {
+      throw new WrongPortServiceError(
+        `A porta ${port} já está ocupada por outro programa que não é o servidor da ZiNC Decorações & Festas. Encerre o outro aplicativo ou altere ZINC_PORT.`,
+      );
+    }
+  } catch (err) {
+    if (err instanceof WrongPortServiceError) {
+      throw err;
+    }
+    // Porta livre para subir o servidor embutido
+  }
+
+  isStoppingServerManually = false;
+  const bindHost = localOnly ? '127.0.0.1' : '0.0.0.0';
+  const childEnv = buildEmbeddedServerEnv({
+    baseEnv: process.env,
+    port,
+    host: bindHost,
+    dataDir,
+    staticDir,
   });
 
-  serverProcess.stdout?.on('data', (chunk) => {
+  const child = spawn(process.execPath, [entry], {
+    env: childEnv,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  serverProcess = child;
+
+  child.stdout?.on('data', (chunk) => {
     const msg = String(chunk).trim();
     console.log(`[server] ${msg}`);
     appendDesktopLog('info', 'embedded_server_stdout', msg);
   });
 
-  serverProcess.stderr?.on('data', (chunk) => {
+  child.stderr?.on('data', (chunk) => {
     const msg = String(chunk).trim();
     console.error(`[server-err] ${msg}`);
     appendDesktopLog('error', 'embedded_server_stderr', msg);
   });
 
-  serverProcess.on('exit', (code) => {
-    appendDesktopLog('warn', 'embedded_server_exit', `Processo do servidor encerrado (código ${code ?? 'n/a'}).`);
-    serverProcess = null;
+  child.on('exit', (code, signal) => {
+    appendDesktopLog(
+      'warn',
+      'embedded_server_exit',
+      `Processo do servidor encerrado (código ${code ?? 'n/a'}, sinal ${signal ?? 'n/a'}).`,
+    );
+    if (serverProcess === child) {
+      serverProcess = null;
+    }
+    void handleUnexpectedServerExit(code, signal);
   });
 
   return waitForLocalServer(port);
@@ -204,12 +324,11 @@ async function startEmbeddedServer(port: number): Promise<HealthResponse> {
 
 function stopEmbeddedServer(): void {
   if (serverProcess) {
+    isStoppingServerManually = true;
     serverProcess.kill();
     serverProcess = null;
   }
 }
-
-let allowedNavigationOrigin: string | null = null;
 
 function normalizeClientUrl(address: string): string | null {
   const cleaned = address.trim().replace(/\/+$/, '');
@@ -238,11 +357,12 @@ async function launchActiveMode(): Promise<void> {
 
   if (cfg.mode === 'server') {
     try {
-      const health = await startEmbeddedServer(cfg.port);
+      const health = await startEmbeddedServer(cfg.port, cfg.localOnly);
       const url = `http://127.0.0.1:${cfg.port}/?firstSetup=${health.hasCompany ? '0' : '1'}`;
       allowedNavigationOrigin = new URL(url).origin;
       await mainWindow.loadURL(url);
     } catch (error) {
+      stopEmbeddedServer();
       const msg = error instanceof Error ? error.message : 'Erro desconhecido';
       dialog.showErrorBox('Erro ao iniciar Servidor ZiNC', msg);
       await openModeChooser();
@@ -257,15 +377,24 @@ async function launchActiveMode(): Promise<void> {
       return;
     }
     try {
-      await checkServerHealth(targetUrl);
+      const health = await checkServerHealth(targetUrl);
+      if (health.service !== 'zinc-server') {
+        throw new WrongPortServiceError(
+          'O endereço respondeu, mas não é um servidor da ZiNC Decorações & Festas.',
+        );
+      }
       allowedNavigationOrigin = new URL(targetUrl).origin;
       await mainWindow.loadURL(targetUrl);
-    } catch {
+    } catch (err) {
+      const detailMsg =
+        err instanceof WrongPortServiceError
+          ? err.message
+          : 'Deseja tentar novamente ou escolher outro modo/endereço?';
       const choice = await dialog.showMessageBox({
         type: 'warning',
         title: 'Servidor não encontrado',
         message: `Não foi possível conectar ao servidor em ${cfg.serverAddress}.`,
-        detail: 'Deseja tentar novamente ou escolher outro modo/endereço?',
+        detail: detailMsg,
         buttons: ['Tentar novamente', 'Trocar configuração'],
       });
       if (choice.response === 0) {
@@ -278,6 +407,52 @@ async function launchActiveMode(): Promise<void> {
   }
 
   await openModeChooser();
+}
+
+function attachChildWindowSecurity(childWindow: BrowserWindow): void {
+  const modeChooserPath = resolveModeChooserPath();
+
+  // Janela filha de PDF/visualização nunca abre novas janelas
+  childWindow.webContents.setWindowOpenHandler((details) => {
+    const decision = classifyDesktopUrl(details.url, {
+      allowedNavigationOrigin,
+      modeChooserFilePath: modeChooserPath,
+      kind: 'set_window_open',
+    });
+    if (decision.decision === 'open_external') {
+      void shell.openExternal(decision.url);
+    }
+    return {action: 'deny'};
+  });
+
+  const guardChildNav = (event: {preventDefault(): void}, url: string, kind: 'will_navigate' | 'will_redirect') => {
+    const decision = classifyDesktopUrl(url, {
+      allowedNavigationOrigin,
+      modeChooserFilePath: modeChooserPath,
+      kind,
+    });
+    if (decision.decision === 'allow_same_origin_app') {
+      return;
+    }
+    if (decision.decision === 'open_external') {
+      event.preventDefault();
+      void shell.openExternal(decision.url);
+      return;
+    }
+    event.preventDefault();
+    appendDesktopLog(
+      'warn',
+      'blocked_child_navigation',
+      `Navegação bloqueada na janela auxiliar (${kind}): ${url}`,
+    );
+  };
+
+  childWindow.webContents.on('will-navigate', (event, targetUrl) =>
+    guardChildNav(event, targetUrl, 'will_navigate'),
+  );
+  childWindow.webContents.on('will-redirect', (event, targetUrl) =>
+    guardChildNav(event, targetUrl, 'will_redirect'),
+  );
 }
 
 function installDesktopMenu(): void {
@@ -305,15 +480,33 @@ function installDesktopMenu(): void {
   Menu.setApplicationMenu(menu);
 }
 
-function registerIpcHandlers(): void {
-  ipcMain.handle('zinc:get-config', () => readConfig());
+function getIpcSenderContext() {
+  return {
+    allowedNavigationOrigin,
+    modeChooserFilePath: resolveModeChooserPath(),
+  };
+}
 
-  ipcMain.handle('zinc:set-server-mode', async () => {
+function registerIpcHandlers(): void {
+  ipcMain.handle('zinc:get-config', (event) => {
+    assertTrustedSender(event, 'chooser_or_app', getIpcSenderContext(), 'zinc:get-config');
+    return readConfig();
+  });
+
+  ipcMain.handle('zinc:set-server-mode', async (event, rawOptions: unknown) => {
+    assertTrustedSender(event, 'chooser_only', getIpcSenderContext(), 'zinc:set-server-mode');
+    const options =
+      rawOptions && typeof rawOptions === 'object' ? (rawOptions as {localOnly?: unknown}) : {};
+    const localOnly = options.localOnly === true;
+
     try {
       const current = readConfig();
-      const next: DesktopConfig = {...current, mode: 'server'};
+      if (serverProcess && current.localOnly !== localOnly) {
+        stopEmbeddedServer();
+      }
+      const next: DesktopConfig = {...current, mode: 'server', localOnly};
       saveConfig(next);
-      const health = await startEmbeddedServer(next.port);
+      const health = await startEmbeddedServer(next.port, localOnly);
       const url = `http://127.0.0.1:${next.port}/?firstSetup=${health.hasCompany ? '0' : '1'}`;
       allowedNavigationOrigin = new URL(url).origin;
       if (mainWindow) {
@@ -321,6 +514,7 @@ function registerIpcHandlers(): void {
       }
       return {ok: true, url};
     } catch (error) {
+      stopEmbeddedServer();
       return {
         ok: false,
         url: '',
@@ -329,7 +523,13 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.handle('zinc:test-client-connection', async (_event, address: unknown) => {
+  ipcMain.handle('zinc:test-client-connection', async (event, address: unknown) => {
+    assertTrustedSender(
+      event,
+      'chooser_only',
+      getIpcSenderContext(),
+      'zinc:test-client-connection',
+    );
     const raw = typeof address === 'string' ? address : '';
     const targetUrl = normalizeClientUrl(raw);
     if (!targetUrl) {
@@ -359,14 +559,21 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.handle('zinc:set-client-mode', async (_event, address: unknown) => {
+  ipcMain.handle('zinc:set-client-mode', async (event, address: unknown) => {
+    assertTrustedSender(event, 'chooser_only', getIpcSenderContext(), 'zinc:set-client-mode');
     const raw = typeof address === 'string' ? address.trim() : '';
     const targetUrl = normalizeClientUrl(raw);
     if (!targetUrl) {
       return {ok: false, error: 'Informe um endereço IP:porta ou http(s):// válido.'};
     }
     try {
-      await checkServerHealth(targetUrl);
+      const health = await checkServerHealth(targetUrl);
+      if (health.service !== 'zinc-server') {
+        return {
+          ok: false,
+          error: 'O endereço respondeu, mas não é um servidor da ZiNC Decorações & Festas.',
+        };
+      }
       stopEmbeddedServer();
       const current = readConfig();
       saveConfig({...current, mode: 'client', serverAddress: raw});
@@ -386,14 +593,21 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.handle('zinc:reset-mode', async () => {
+  ipcMain.handle('zinc:reset-mode', async (event) => {
+    assertTrustedSender(event, 'chooser_or_app', getIpcSenderContext(), 'zinc:reset-mode');
     stopEmbeddedServer();
     const current = readConfig();
     saveConfig({...current, mode: null});
     await openModeChooser();
   });
 
-  ipcMain.handle('zinc:get-diagnostic-context', () => {
+  ipcMain.handle('zinc:get-diagnostic-context', (event) => {
+    assertTrustedSender(
+      event,
+      'chooser_or_app',
+      getIpcSenderContext(),
+      'zinc:get-diagnostic-context',
+    );
     const cfg = readConfig();
     return {
       mode: cfg.mode,
@@ -404,7 +618,8 @@ function registerIpcHandlers(): void {
     };
   });
 
-  ipcMain.handle('zinc:report-error', (_event: unknown, rawPayload: unknown) => {
+  ipcMain.handle('zinc:report-error', (event, rawPayload: unknown) => {
+    assertTrustedSender(event, 'chooser_or_app', getIpcSenderContext(), 'zinc:report-error');
     const payload = (rawPayload ?? {}) as {message?: string; stack?: string; route?: string};
     appendDesktopLog(
       'error',
@@ -427,27 +642,91 @@ async function createWindow(): Promise<void> {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
 
-  mainWindow.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
+  const modeChooserPath = resolveModeChooserPath();
 
-  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
-    try {
-      const parsed = new URL(targetUrl);
-      const isAllowedOrigin = allowedNavigationOrigin !== null && parsed.origin === allowedNavigationOrigin;
-      const isChooserFile =
-        parsed.protocol === 'file:' &&
-        path.resolve(decodeURIComponent(parsed.pathname)) === path.resolve(resolveModeChooserPath());
-      if (!isAllowedOrigin && !isChooserFile) {
-        event.preventDefault();
-        appendDesktopLog('warn', 'blocked_navigation', `Navegação externa bloqueada: ${targetUrl}`);
-      }
-    } catch {
-      event.preventDefault();
+  mainWindow.webContents.setWindowOpenHandler((details) => {
+    const decision = classifyDesktopUrl(details.url, {
+      allowedNavigationOrigin,
+      modeChooserFilePath: modeChooserPath,
+      kind: 'set_window_open',
+    });
+
+    if (decision.decision === 'allow_child_window') {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 1040,
+          height: 780,
+          minWidth: 720,
+          minHeight: 540,
+          title: SYSTEM_CONSTANTS.APP_NAME,
+          backgroundColor: '#ffffff',
+          autoHideMenuBar: true,
+          webPreferences: {
+            preload: undefined,
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+            session: mainWindow?.webContents.session,
+          },
+        },
+      };
     }
+
+    if (decision.decision === 'open_external') {
+      void shell.openExternal(decision.url);
+      return {action: 'deny'};
+    }
+
+    appendDesktopLog(
+      'warn',
+      'blocked_window_open',
+      `Abertura de janela bloqueada (${decision.decision === 'deny' ? decision.reason : 'não permitida'}): ${details.url}`,
+    );
+    return {action: 'deny'};
   });
+
+  mainWindow.webContents.on('did-create-window', (childWindow) => {
+    attachChildWindowSecurity(childWindow);
+  });
+
+  const guardMainNavigation = (
+    event: {preventDefault(): void},
+    targetUrl: string,
+    kind: 'will_navigate' | 'will_redirect',
+  ) => {
+    const decision = classifyDesktopUrl(targetUrl, {
+      allowedNavigationOrigin,
+      modeChooserFilePath: modeChooserPath,
+      kind,
+    });
+    if (decision.decision === 'allow_chooser' || decision.decision === 'allow_same_origin_app') {
+      return;
+    }
+    if (decision.decision === 'open_external') {
+      event.preventDefault();
+      void shell.openExternal(decision.url);
+      return;
+    }
+    event.preventDefault();
+    appendDesktopLog(
+      'warn',
+      'blocked_navigation',
+      `Navegação externa bloqueada (${kind}): ${targetUrl}`,
+    );
+  };
+
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) =>
+    guardMainNavigation(event, targetUrl, 'will_navigate'),
+  );
+
+  mainWindow.webContents.on('will-redirect', (event, targetUrl) =>
+    guardMainNavigation(event, targetUrl, 'will_redirect'),
+  );
 
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
     const reason = JSON.stringify(details ?? {});
@@ -481,20 +760,35 @@ process.on('unhandledRejection', (reason) => {
   appendDesktopLog('error', 'desktop_unhandled_rejection', err.message, err.stack);
 });
 
-app.whenReady().then(async () => {
-  appendDesktopLog('info', 'desktop_ready', `Aplicativo Desktop iniciado (${process.platform}).`);
-  installDesktopMenu();
-  registerIpcHandlers();
-  await createWindow();
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      void createWindow();
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) {
+        mainWindow.restore();
+      }
+      mainWindow.focus();
     }
   });
-});
+
+  app.whenReady().then(async () => {
+    appendDesktopLog('info', 'desktop_ready', `Aplicativo Desktop iniciado (${process.platform}).`);
+    installDesktopMenu();
+    registerIpcHandlers();
+    await createWindow();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        void createWindow();
+      }
+    });
+  });
+}
 
 app.on('window-all-closed', () => {
+  isAppQuitting = true;
   stopEmbeddedServer();
   if (process.platform !== 'darwin') {
     app.quit();
@@ -502,5 +796,6 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  isAppQuitting = true;
   stopEmbeddedServer();
 });

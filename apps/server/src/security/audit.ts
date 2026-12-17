@@ -1,23 +1,5 @@
 import type {Prisma, PrismaClient} from '@prisma/client';
-
-const SENSITIVE_KEYS = new Set([
-  'password',
-  'currentPassword',
-  'newPassword',
-  'ownerPassword',
-  'provisionalPassword',
-  'passwordHash',
-  'pin',
-  'pinHash',
-  'token',
-  'rawToken',
-  'tokenHash',
-  'secret',
-  'authorization',
-  'cookie',
-  'logoDataUrl',
-  'avatarDataUrl',
-]);
+import {isSensitiveKeyName} from '@zinc/shared';
 
 export function sanitizeAuditData(input: unknown): unknown {
   if (input === null || input === undefined) return input;
@@ -27,12 +9,11 @@ export function sanitizeAuditData(input: unknown): unknown {
   if (typeof input === 'object') {
     const out: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
-      if (SENSITIVE_KEYS.has(key)) {
-        if (key === 'logoDataUrl' || key === 'avatarDataUrl') {
-          out[key] = value ? '[IMAGEM_ANEXADA]' : null;
-        } else {
-          out[key] = '[PROTEGIDO]';
-        }
+      const lower = key.toLowerCase();
+      if (lower === 'logodataurl' || lower === 'avatardataurl') {
+        out[key] = value ? '[IMAGEM_ANEXADA]' : null;
+      } else if (isSensitiveKeyName(key)) {
+        out[key] = '[PROTEGIDO]';
       } else {
         out[key] = sanitizeAuditData(value);
       }

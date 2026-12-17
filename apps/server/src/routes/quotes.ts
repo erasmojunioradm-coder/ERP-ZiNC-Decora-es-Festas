@@ -14,6 +14,7 @@ import {
   QUOTE_STATUS_META,
   RENTAL_DELIVERY_MODE_LABELS,
   shiftIsoDateDays,
+  SYSTEM_CONSTANTS,
   todayIsoDateSP,
   type QuoteKind,
   type QuoteStatus,
@@ -21,6 +22,7 @@ import {
 } from '@zinc/shared';
 import {z} from 'zod';
 import {writeAuditLog} from '../security/audit.js';
+import {runSerializedWriteTx} from '../security/tx-lock.js';
 import {allocateNextSequenceCode, requireAnyPermission} from './catalog-helpers.js';
 import {
   checkAvailabilityAndResolveUnits,
@@ -96,7 +98,10 @@ const quotePayloadSchema = z.object({
   suggestedSignalCents: z.number().int().min(0).max(100_000_000).optional(),
   paymentTerms: z.string().trim().max(240).optional().nullable(),
   notes: z.string().trim().max(2000).optional().nullable(),
-  items: z.array(quoteItemInputSchema).min(1, 'Inclua ao menos um item no orçamento.'),
+  items: z
+    .array(quoteItemInputSchema)
+    .min(1, 'Inclua ao menos um item no orçamento.')
+    .max(SYSTEM_CONSTANTS.MAX_ITEMS_ARRAY),
 });
 
 const updateQuoteStatusSchema = z.object({
@@ -144,7 +149,8 @@ const availabilityCheckSchema = z.object({
         preferredUnitIds: z.array(z.string()).optional(),
       }),
     )
-    .min(1),
+    .min(1)
+    .max(SYSTEM_CONSTANTS.MAX_ITEMS_ARRAY),
 });
 
 interface ResolvedQuoteItemData {
@@ -168,7 +174,7 @@ interface ResolvedQuoteItemData {
 }
 
 async function resolveQuoteItems(
-  db: PrismaClient,
+  db: PrismaClient | Prisma.TransactionClient,
   pickupDate: string,
   returnDate: string,
   rawItems: z.infer<typeof quoteItemInputSchema>[],
@@ -176,11 +182,13 @@ async function resolveQuoteItems(
   resolvedItems: ResolvedQuoteItemData[];
   subtotalCents: number;
   depositCents: number;
+  hasPriceReduction: boolean;
 }> {
   const days = calculateRentalPeriodDays(pickupDate, returnDate);
   const resolvedItems: ResolvedQuoteItemData[] = [];
   let subtotalCents = 0;
   let depositCents = 0;
+  let hasPriceReduction = false;
 
   for (let i = 0; i < rawItems.length; i++) {
     const raw = rawItems[i]!;
@@ -210,6 +218,9 @@ async function resolveQuoteItems(
         pickupDate,
         returnDate,
       });
+      if (raw.unitPriceCents !== undefined && raw.unitPriceCents < autoPricing.unitPriceCents) {
+        hasPriceReduction = true;
+      }
       const unitPriceCents = raw.unitPriceCents ?? autoPricing.unitPriceCents;
       const lineGross = unitPriceCents * qty;
       const lineDiscount = Math.min(lineGross, raw.discountCents);
@@ -249,6 +260,9 @@ async function resolveQuoteItems(
         throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Kit não encontrado ou inativo.'});
       }
       const basePrice = kit.promoPriceCents > 0 ? kit.promoPriceCents : kit.regularTotalCents;
+      if (raw.unitPriceCents !== undefined && raw.unitPriceCents < basePrice) {
+        hasPriceReduction = true;
+      }
       const unitPriceCents = raw.unitPriceCents ?? basePrice;
       const lineGross = unitPriceCents * qty;
       const lineDiscount = Math.min(lineGross, raw.discountCents);
@@ -288,6 +302,9 @@ async function resolveQuoteItems(
         throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Produto não encontrado ou inativo.'});
       }
       const basePrice = prod.promoPriceCents ?? prod.salePriceCents;
+      if (raw.unitPriceCents !== undefined && raw.unitPriceCents < basePrice) {
+        hasPriceReduction = true;
+      }
       const unitPriceCents = raw.unitPriceCents ?? basePrice;
       const lineGross = unitPriceCents * qty;
       const lineDiscount = Math.min(lineGross, raw.discountCents);
@@ -322,6 +339,9 @@ async function resolveQuoteItems(
         throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Serviço não encontrado ou inativo.'});
       }
       const basePrice = svc.basePriceCents > 0 ? svc.basePriceCents : svc.unitPriceCents;
+      if (raw.unitPriceCents !== undefined && raw.unitPriceCents < basePrice) {
+        hasPriceReduction = true;
+      }
       const unitPriceCents = raw.unitPriceCents ?? basePrice;
       const lineGross = unitPriceCents * qty;
       const lineDiscount = Math.min(lineGross, raw.discountCents);
@@ -350,7 +370,7 @@ async function resolveQuoteItems(
     }
   }
 
-  return {resolvedItems, subtotalCents, depositCents};
+  return {resolvedItems, subtotalCents, depositCents, hasPriceReduction};
 }
 
 function buildQuoteWhatsAppMessage(q: {
@@ -725,25 +745,10 @@ export function registerQuoteRoutes(app: FastifyInstance, prisma: PrismaClient):
     }
 
     const actor = request.authUser!;
-    const hasAnyItemDiscount = data.items.some((i) => i.discountCents > 0);
-    if (
-      (data.discountCents > 0 || hasAnyItemDiscount) &&
-      !actor.isOwner &&
-      !actor.permissionSet.has('pos:discount') &&
-      !actor.permissionSet.has('quotes:approve') &&
-      !actor.permissionSet.has('approvals:manage')
-    ) {
-      throw new AppError({
-        code: ErrorCode.FORBIDDEN,
-        statusCode: 403,
-        message: 'Você não possui permissão para conceder descontos no orçamento.',
-      });
-    }
-
     if (data.customerId) {
       const c = await prisma.customer.findUnique({where: {id: data.customerId}});
-      if (!c) {
-        throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Cliente selecionado não encontrado.'});
+      if (!c || !c.active) {
+        throw new AppError({code: ErrorCode.NOT_FOUND, message: 'Cliente selecionado não encontrado ou inativo.'});
       }
     }
 
@@ -752,12 +757,27 @@ export function registerQuoteRoutes(app: FastifyInstance, prisma: PrismaClient):
       : null;
 
     const rules = await getRentalAvailabilityRules(prisma);
-    const {resolvedItems, subtotalCents, depositCents} = await resolveQuoteItems(
+    const {resolvedItems, subtotalCents, depositCents, hasPriceReduction} = await resolveQuoteItems(
       prisma,
       data.pickupDate,
       data.returnDate,
       data.items,
     );
+
+    const hasAnyItemDiscount = data.items.some((i) => i.discountCents > 0);
+    if (
+      (data.discountCents > 0 || hasAnyItemDiscount || hasPriceReduction) &&
+      !actor.isOwner &&
+      !actor.permissionSet.has('pos:discount') &&
+      !actor.permissionSet.has('quotes:approve') &&
+      !actor.permissionSet.has('approvals:manage')
+    ) {
+      throw new AppError({
+        code: ErrorCode.FORBIDDEN,
+        statusCode: 403,
+        message: 'Você não possui permissão para conceder descontos ou reduzir preços no orçamento.',
+      });
+    }
 
     const effectiveDiscount = Math.min(subtotalCents, data.discountCents);
     const totalCents = Math.max(0, subtotalCents - effectiveDiscount + data.serviceFeeCents);
@@ -766,38 +786,38 @@ export function registerQuoteRoutes(app: FastifyInstance, prisma: PrismaClient):
         ? Math.min(totalCents, data.suggestedSignalCents)
         : Math.round(totalCents * 0.3);
 
-    // Só valida e bloqueia estoque se o atendente ativou explicitamente reserva provisória
-    let holdExpiresAt: Date | null = null;
-    if (data.provisionalHoldEnabled) {
-      const avail = await checkAvailabilityAndResolveUnits(prisma, {
-        pickupDate: data.pickupDate,
-        pickupTime: data.pickupTime,
-        returnDate: data.returnDate,
-        returnTime: data.returnTime,
-        items: resolvedItems.map((it) => ({
-          itemType: it.itemType,
-          rentalModelId: it.rentalModelId,
-          kitId: it.kitId,
-          productId: it.productId,
-          serviceId: it.serviceId,
-          quantity: it.quantity,
-        })),
-      });
-      if (!avail.allAvailable) {
-        throw new AppError({
-          code: ErrorCode.CONFLICT,
-          statusCode: 409,
-          message:
-            'Não é possível ativar reserva provisória: há conflito de disponibilidade para um ou mais itens no período.',
-          details: avail,
-        });
-      }
-      holdExpiresAt = new Date(Date.now() + rules.provisionalQuoteHoldHours * 3_600_000);
-    }
-
     const validUntil = data.validUntil || shiftIsoDateDays(todayIsoDateSP(), 7);
 
-    const created = await prisma.$transaction(async (tx) => {
+    const created = await runSerializedWriteTx(prisma, async (tx) => {
+      // Só valida e bloqueia estoque se o atendente ativou explicitamente reserva provisória
+      let holdExpiresAt: Date | null = null;
+      if (data.provisionalHoldEnabled) {
+        const avail = await checkAvailabilityAndResolveUnits(tx, {
+          pickupDate: data.pickupDate,
+          pickupTime: data.pickupTime,
+          returnDate: data.returnDate,
+          returnTime: data.returnTime,
+          items: resolvedItems.map((it) => ({
+            itemType: it.itemType,
+            rentalModelId: it.rentalModelId,
+            kitId: it.kitId,
+            productId: it.productId,
+            serviceId: it.serviceId,
+            quantity: it.quantity,
+          })),
+        });
+        if (!avail.allAvailable) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message:
+              'Não é possível ativar reserva provisória: há conflito de disponibilidade para um ou mais itens no período.',
+            details: avail,
+          });
+        }
+        holdExpiresAt = new Date(Date.now() + rules.provisionalQuoteHoldHours * 3_600_000);
+      }
+
       const code = await allocateNextSequenceCode(tx, 'ORCAMENTO', 'ORC-', 6);
       return tx.rentalQuote.create({
         data: {
@@ -885,9 +905,26 @@ export function registerQuoteRoutes(app: FastifyInstance, prisma: PrismaClient):
     }
 
     const actor = request.authUser!;
+    if (data.customerId) {
+      const c = await prisma.customer.findUnique({where: {id: data.customerId}});
+      if (!c || !c.active) {
+        throw new AppError({
+          code: ErrorCode.NOT_FOUND,
+          message: 'Cliente selecionado não encontrado ou inativo.',
+        });
+      }
+    }
+
+    const rules = await getRentalAvailabilityRules(prisma);
+    const {resolvedItems, subtotalCents, depositCents, hasPriceReduction} = await resolveQuoteItems(
+      prisma,
+      data.pickupDate,
+      data.returnDate,
+      data.items,
+    );
     const hasAnyItemDiscount = data.items.some((i) => i.discountCents > 0);
     if (
-      (data.discountCents > 0 || hasAnyItemDiscount) &&
+      (data.discountCents > 0 || hasAnyItemDiscount || hasPriceReduction) &&
       !actor.isOwner &&
       !actor.permissionSet.has('pos:discount') &&
       !actor.permissionSet.has('quotes:approve') &&
@@ -896,17 +933,10 @@ export function registerQuoteRoutes(app: FastifyInstance, prisma: PrismaClient):
       throw new AppError({
         code: ErrorCode.FORBIDDEN,
         statusCode: 403,
-        message: 'Você não possui permissão para conceder descontos no orçamento.',
+        message: 'Você não possui permissão para conceder descontos ou reduzir preços no orçamento.',
       });
     }
 
-    const rules = await getRentalAvailabilityRules(prisma);
-    const {resolvedItems, subtotalCents, depositCents} = await resolveQuoteItems(
-      prisma,
-      data.pickupDate,
-      data.returnDate,
-      data.items,
-    );
     const effectiveDiscount = Math.min(subtotalCents, data.discountCents);
     const totalCents = Math.max(0, subtotalCents - effectiveDiscount + data.serviceFeeCents);
     const suggestedSignalCents =
@@ -914,42 +944,41 @@ export function registerQuoteRoutes(app: FastifyInstance, prisma: PrismaClient):
         ? Math.min(totalCents, data.suggestedSignalCents)
         : Math.round(totalCents * 0.3);
 
-    let holdExpiresAt: Date | null = null;
-    if (data.provisionalHoldEnabled) {
-      const avail = await checkAvailabilityAndResolveUnits(prisma, {
-        pickupDate: data.pickupDate,
-        pickupTime: data.pickupTime,
-        returnDate: data.returnDate,
-        returnTime: data.returnTime,
-        excludeQuoteId: id,
-        items: resolvedItems.map((it) => ({
-          itemType: it.itemType,
-          rentalModelId: it.rentalModelId,
-          kitId: it.kitId,
-          productId: it.productId,
-          serviceId: it.serviceId,
-          quantity: it.quantity,
-        })),
-      });
-      if (!avail.allAvailable) {
-        throw new AppError({
-          code: ErrorCode.CONFLICT,
-          statusCode: 409,
-          message: 'Há conflito de disponibilidade para ativar reserva provisória neste período.',
-          details: avail,
-        });
-      }
-      holdExpiresAt = new Date(Date.now() + rules.provisionalQuoteHoldHours * 3_600_000);
-    }
-
     const seller = data.sellerEmployeeId
       ? await prisma.employee.findUnique({where: {id: data.sellerEmployeeId}})
       : null;
 
-    const updated = await prisma.$transaction(async (tx) => {
-      await tx.rentalQuoteItem.deleteMany({where: {quoteId: id}});
-      return tx.rentalQuote.update({
-        where: {id},
+    const updated = await runSerializedWriteTx(prisma, async (tx) => {
+      let holdExpiresAt: Date | null = null;
+      if (data.provisionalHoldEnabled) {
+        const avail = await checkAvailabilityAndResolveUnits(tx, {
+          pickupDate: data.pickupDate,
+          pickupTime: data.pickupTime,
+          returnDate: data.returnDate,
+          returnTime: data.returnTime,
+          excludeQuoteId: id,
+          items: resolvedItems.map((it) => ({
+            itemType: it.itemType,
+            rentalModelId: it.rentalModelId,
+            kitId: it.kitId,
+            productId: it.productId,
+            serviceId: it.serviceId,
+            quantity: it.quantity,
+          })),
+        });
+        if (!avail.allAvailable) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: 'Há conflito de disponibilidade para ativar reserva provisória neste período.',
+            details: avail,
+          });
+        }
+        holdExpiresAt = new Date(Date.now() + rules.provisionalQuoteHoldHours * 3_600_000);
+      }
+
+      const claimedEdit = await tx.rentalQuote.updateMany({
+        where: {id, status: {not: 'CONVERTED'}},
         data: {
           kind: data.kind,
           customerId: data.customerId || null,
@@ -978,8 +1007,21 @@ export function registerQuoteRoutes(app: FastifyInstance, prisma: PrismaClient):
           suggestedSignalCents,
           paymentTerms: data.paymentTerms || null,
           notes: data.notes || null,
-          items: {create: resolvedItems},
         },
+      });
+      if (claimedEdit.count !== 1) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'Orçamento já convertido em locação não pode ser editado.',
+        });
+      }
+      await tx.rentalQuoteItem.deleteMany({where: {quoteId: id}});
+      await tx.rentalQuoteItem.createMany({
+        data: resolvedItems.map((it) => ({quoteId: id, ...it})),
+      });
+      return tx.rentalQuote.findUniqueOrThrow({
+        where: {id},
         include: {items: {orderBy: {sortOrder: 'asc'}}},
       });
     });
@@ -1023,19 +1065,43 @@ export function registerQuoteRoutes(app: FastifyInstance, prisma: PrismaClient):
     }
 
     const actor = request.authUser!;
+    if (
+      parsed.data.status === 'APPROVED' &&
+      !actor.isOwner &&
+      !actor.permissionSet.has('quotes:approve') &&
+      !actor.permissionSet.has('approvals:manage')
+    ) {
+      throw new AppError({
+        code: ErrorCode.FORBIDDEN,
+        statusCode: 403,
+        message: 'Sem permissão para aprovar orçamentos.',
+      });
+    }
     const releaseHold = parsed.data.status === 'LOST' || parsed.data.status === 'EXPIRED';
 
-    const updated = await prisma.rentalQuote.update({
-      where: {id},
-      data: {
-        status: parsed.data.status,
-        sentVia: parsed.data.sentVia ?? existing.sentVia,
-        sentAt: parsed.data.status === 'SENT' ? new Date() : existing.sentAt,
-        approvedAt: parsed.data.status === 'APPROVED' ? new Date() : existing.approvedAt,
-        lostReason: parsed.data.lostReason ?? existing.lostReason,
-        ...(releaseHold ? {provisionalHoldEnabled: false, holdExpiresAt: null} : {}),
-      },
-      include: {items: {orderBy: {sortOrder: 'asc'}}},
+    const updated = await prisma.$transaction(async (tx) => {
+      const claimed = await tx.rentalQuote.updateMany({
+        where: {id, status: {not: 'CONVERTED'}},
+        data: {
+          status: parsed.data.status,
+          sentVia: parsed.data.sentVia ?? existing.sentVia,
+          sentAt: parsed.data.status === 'SENT' ? new Date() : existing.sentAt,
+          approvedAt: parsed.data.status === 'APPROVED' ? new Date() : existing.approvedAt,
+          lostReason: parsed.data.lostReason ?? existing.lostReason,
+          ...(releaseHold ? {provisionalHoldEnabled: false, holdExpiresAt: null} : {}),
+        },
+      });
+      if (claimed.count !== 1) {
+        throw new AppError({
+          code: ErrorCode.CONFLICT,
+          statusCode: 409,
+          message: 'Orçamento já convertido não pode mudar de status.',
+        });
+      }
+      return tx.rentalQuote.findUniqueOrThrow({
+        where: {id},
+        include: {items: {orderBy: {sortOrder: 'asc'}}},
+      });
     });
 
     await writeAuditLog(prisma, {
@@ -1262,7 +1328,24 @@ export function registerQuoteRoutes(app: FastifyInstance, prisma: PrismaClient):
         });
       }
 
-      const rentalOrder = await prisma.$transaction(async (tx) => {
+      const rentalOrder = await runSerializedWriteTx(prisma, async (tx) => {
+        const claimedQuote = await tx.rentalQuote.updateMany({
+          where: {id: quote.id, status: {notIn: ['CONVERTED', 'LOST']}},
+          data: {
+            customerId: customer.id,
+            status: 'CONVERTED',
+            provisionalHoldEnabled: false,
+            holdExpiresAt: null,
+          },
+        });
+        if (claimedQuote.count !== 1) {
+          throw new AppError({
+            code: ErrorCode.CONFLICT,
+            statusCode: 409,
+            message: 'Este orçamento já foi convertido em reserva/locação ou marcado como perdido.',
+          });
+        }
+
         const availability = await checkAvailabilityAndResolveUnits(tx, {
           pickupDate: quote.pickupDate,
           pickupTime: quote.pickupTime,
@@ -1386,54 +1469,69 @@ export function registerQuoteRoutes(app: FastifyInstance, prisma: PrismaClient):
           },
         });
 
-        // Baixar estoque de produtos de venda diretos ou de dentro de kits
+        // Baixar estoque de produtos de venda diretos ou de dentro de kits com atualização atômica
         for (const it of quote.items) {
           if (it.itemType === 'PRODUCT' && it.productId) {
-            const prod = await tx.product.findUnique({where: {id: it.productId}});
-            if (prod) {
-              const nextStock = Math.max(0, prod.currentStockQty - it.quantity);
-              await tx.product.update({
-                where: {id: prod.id},
-                data: {currentStockQty: nextStock},
-              });
-              await tx.stockMovement.create({
-                data: {
-                  itemScope: 'PRODUCT',
-                  productId: prod.id,
-                  movementType: 'SALE_OUT',
-                  quantityDelta: -it.quantity,
-                  balanceAfter: nextStock,
-                  unitCostCents: prod.costCents,
-                  reason: `Reserva ${created.code} (orçamento ${quote.code})`,
-                  documentRef: created.code,
-                  originType: 'RENTAL_ORDER',
-                  originId: created.id,
-                  actorUserId: actor.userId,
-                  actorName: actor.name,
-                },
+            const prodUpdate = await tx.product.updateMany({
+              where: {id: it.productId, currentStockQty: {gte: it.quantity}},
+              data: {currentStockQty: {decrement: it.quantity}, lastMovedAt: new Date()},
+            });
+            if (prodUpdate.count !== 1) {
+              throw new AppError({
+                code: ErrorCode.CONFLICT,
+                statusCode: 409,
+                message: `Estoque insuficiente para "${it.name}" ao converter orçamento.`,
               });
             }
+            const prod = await tx.product.findUniqueOrThrow({
+              where: {id: it.productId},
+              select: {currentStockQty: true, costCents: true},
+            });
+            await tx.stockMovement.create({
+              data: {
+                itemScope: 'PRODUCT',
+                productId: it.productId,
+                movementType: 'SALE_OUT',
+                quantityDelta: -it.quantity,
+                balanceAfter: prod.currentStockQty,
+                unitCostCents: prod.costCents,
+                reason: `Reserva ${created.code} (orçamento ${quote.code})`,
+                documentRef: created.code,
+                originType: 'RENTAL_ORDER',
+                originId: created.id,
+                actorUserId: actor.userId,
+                actorName: actor.name,
+              },
+            });
           } else if (it.itemType === 'KIT' && it.kitId) {
             const kitItems = await tx.kitItem.findMany({
               where: {kitId: it.kitId, componentType: 'PRODUCT'},
             });
             for (const ki of kitItems) {
               if (!ki.productId) continue;
-              const prod = await tx.product.findUnique({where: {id: ki.productId}});
-              if (!prod) continue;
               const qtyOut = ki.quantity * it.quantity;
-              const nextStock = Math.max(0, prod.currentStockQty - qtyOut);
-              await tx.product.update({
-                where: {id: prod.id},
-                data: {currentStockQty: nextStock},
+              const prodUpdate = await tx.product.updateMany({
+                where: {id: ki.productId, currentStockQty: {gte: qtyOut}},
+                data: {currentStockQty: {decrement: qtyOut}, lastMovedAt: new Date()},
+              });
+              if (prodUpdate.count !== 1) {
+                throw new AppError({
+                  code: ErrorCode.CONFLICT,
+                  statusCode: 409,
+                  message: `Estoque insuficiente de componente do kit "${it.name}" ao converter orçamento.`,
+                });
+              }
+              const prod = await tx.product.findUniqueOrThrow({
+                where: {id: ki.productId},
+                select: {currentStockQty: true, costCents: true},
               });
               await tx.stockMovement.create({
                 data: {
                   itemScope: 'PRODUCT',
-                  productId: prod.id,
+                  productId: ki.productId,
                   movementType: 'SALE_OUT',
                   quantityDelta: -qtyOut,
-                  balanceAfter: nextStock,
+                  balanceAfter: prod.currentStockQty,
                   unitCostCents: prod.costCents,
                   reason: `Kit da reserva ${created.code}`,
                   documentRef: created.code,
@@ -1476,11 +1574,7 @@ export function registerQuoteRoutes(app: FastifyInstance, prisma: PrismaClient):
         await tx.rentalQuote.update({
           where: {id: quote.id},
           data: {
-            customerId: customer.id,
-            status: 'CONVERTED',
             convertedRentalId: created.id,
-            provisionalHoldEnabled: false,
-            holdExpiresAt: null,
           },
         });
 

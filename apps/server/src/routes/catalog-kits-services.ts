@@ -6,6 +6,7 @@ import {
   ErrorCode,
   generateLabelsPdfBytes,
   getEffectiveProductPriceCents,
+  SYSTEM_CONSTANTS,
   type DistanceRule,
   type LabelPrintItem,
 } from '@zinc/shared';
@@ -27,8 +28,8 @@ const photoInputSchema = z.object({
 
 const distanceRuleSchema = z.object({
   label: z.string().trim().min(1).max(80),
-  maxKm: z.number().min(0).optional(),
-  priceCents: z.number().int().min(0),
+  maxKm: z.number().min(0).max(10_000).optional(),
+  priceCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS),
 });
 
 const servicePayloadSchema = z.object({
@@ -38,8 +39,8 @@ const servicePayloadSchema = z.object({
   categoryId: z.string().trim().optional().nullable(),
   serviceType: z.enum(['MONTAGEM', 'DESMONTAGEM', 'FRETE', 'CONSULTORIA', 'OUTRO']).default('MONTAGEM'),
   pricingMode: z.enum(['FIXED', 'HOURLY', 'DISTANCE']).default('FIXED'),
-  basePriceCents: z.number().int().min(0).default(0),
-  unitPriceCents: z.number().int().min(0).default(0),
+  basePriceCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).default(0),
+  unitPriceCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).default(0),
   estimatedMinutes: z.number().int().min(15).max(1440).default(60),
   requiredStaffCount: z.number().int().min(1).max(20).default(1),
   distanceRules: z.array(distanceRuleSchema).max(40).optional().default([]),
@@ -53,7 +54,7 @@ const kitItemInputSchema = z.object({
   productVariantId: z.string().trim().optional().nullable(),
   serviceId: z.string().trim().optional().nullable(),
   quantity: z.number().int().min(1).max(999).default(1),
-  unitPriceCents: z.number().int().min(0).optional().nullable(),
+  unitPriceCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).optional().nullable(),
 });
 
 const kitPayloadSchema = z.object({
@@ -64,8 +65,8 @@ const kitPayloadSchema = z.object({
   color: z.string().trim().max(60).optional().nullable(),
   characterOrPrint: z.string().trim().max(80).optional().nullable(),
   kitMode: z.enum(['PEGUE_E_MONTE', 'COMPLETO']).default('PEGUE_E_MONTE'),
-  promoPriceCents: z.number().int().min(0).default(0),
-  depositCents: z.number().int().min(0).default(0),
+  promoPriceCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).default(0),
+  depositCents: z.number().int().min(0).max(SYSTEM_CONSTANTS.MAX_MONEY_CENTS).default(0),
   notes: z.string().trim().max(2000).optional().nullable(),
   items: z.array(kitItemInputSchema).min(1, 'Adicione pelo menos 1 item ao kit.').max(80),
   photos: z.array(photoInputSchema).max(8, 'Máximo de 8 fotos por kit.').optional().default([]),
@@ -260,6 +261,7 @@ export function registerCatalogKitsAndServicesRoutes(
         where,
         include: {category: true},
         orderBy: [{serviceType: 'asc'}, {name: 'asc'}],
+        take: 500,
       });
 
       return reply.status(200).send({
@@ -476,6 +478,20 @@ export function registerCatalogKitsAndServicesRoutes(
         });
       });
 
+      const actor = request.authUser;
+      await writeAuditLog(prisma, {
+        actorUserId: actor?.userId,
+        actorName: actor?.name,
+        actorRole: actor?.roleName,
+        action: 'SERVICE_DUPLICATED',
+        entityType: 'SERVICE',
+        entityId: duplicated.id,
+        summary: `Serviço duplicado a partir de ${source.code}: ${duplicated.code} — ${duplicated.name}`,
+        after: {sourceId: source.id, newCode: duplicated.code},
+        ipAddress: request.ip,
+        requestId: request.id,
+      });
+
       return reply.status(201).send({service: serializeService(duplicated)});
     },
   );
@@ -493,7 +509,22 @@ export function registerCatalogKitsAndServicesRoutes(
           statusCode: 404,
         });
       }
-      await prisma.decorationService.update({where: {id}, data: {active: false}});
+      const updated = await prisma.decorationService.update({where: {id}, data: {active: false}});
+
+      await writeAuditLog(prisma, {
+        actorUserId: request.authUser?.userId,
+        actorName: request.authUser?.name,
+        actorRole: request.authUser?.roleName,
+        action: 'SERVICE_DEACTIVATED',
+        entityType: 'SERVICE',
+        entityId: id,
+        summary: `Serviço inativado: ${before.code} — ${before.name}`,
+        before,
+        after: updated,
+        ipAddress: request.ip,
+        requestId: request.id,
+      });
+
       return reply.status(200).send({ok: true});
     },
   );
@@ -619,6 +650,7 @@ export function registerCatalogKitsAndServicesRoutes(
         where,
         include: KIT_INCLUDE,
         orderBy: [{updatedAt: 'desc'}, {name: 'asc'}],
+        take: 300,
       });
 
       return reply.status(200).send({
@@ -877,6 +909,20 @@ export function registerCatalogKitsAndServicesRoutes(
         });
       });
 
+      const actor = request.authUser;
+      await writeAuditLog(prisma, {
+        actorUserId: actor?.userId,
+        actorName: actor?.name,
+        actorRole: actor?.roleName,
+        action: 'KIT_DUPLICATED',
+        entityType: 'KIT',
+        entityId: duplicated.id,
+        summary: `Kit duplicado a partir de ${source.code}: ${duplicated.code} — ${duplicated.name}`,
+        after: {sourceId: source.id, newCode: duplicated.code},
+        ipAddress: request.ip,
+        requestId: request.id,
+      });
+
       return reply.status(201).send({kit: serializeKit(duplicated)});
     },
   );
@@ -894,7 +940,22 @@ export function registerCatalogKitsAndServicesRoutes(
           statusCode: 404,
         });
       }
-      await prisma.kit.update({where: {id}, data: {active: false}});
+      const updated = await prisma.kit.update({where: {id}, data: {active: false}});
+
+      await writeAuditLog(prisma, {
+        actorUserId: request.authUser?.userId,
+        actorName: request.authUser?.name,
+        actorRole: request.authUser?.roleName,
+        action: 'KIT_DEACTIVATED',
+        entityType: 'KIT',
+        entityId: id,
+        summary: `Kit inativado: ${before.code} — ${before.name}`,
+        before,
+        after: updated,
+        ipAddress: request.ip,
+        requestId: request.id,
+      });
+
       return reply.status(200).send({ok: true});
     },
   );
@@ -1059,6 +1120,7 @@ export function registerCatalogKitsAndServicesRoutes(
             photos: {orderBy: {sortOrder: 'asc'}},
           },
           orderBy: {name: 'asc'},
+          take: 400,
         });
         for (const p of products) {
           if (
@@ -1103,6 +1165,7 @@ export function registerCatalogKitsAndServicesRoutes(
             units: {where: {active: true}, select: {status: true}},
           },
           orderBy: {name: 'asc'},
+          take: 400,
         });
         for (const r of rentals) {
           if (
@@ -1144,6 +1207,7 @@ export function registerCatalogKitsAndServicesRoutes(
           where: {active: true},
           include: KIT_INCLUDE,
           orderBy: {name: 'asc'},
+          take: 300,
         });
         for (const k of kits) {
           if (
@@ -1362,6 +1426,7 @@ export function registerCatalogKitsAndServicesRoutes(
             salePriceCents: true,
           },
           orderBy: {salesCount: 'desc'},
+          take: 2000,
         }),
         prisma.rentalModel.findMany({
           where: {active: true},
@@ -1376,6 +1441,7 @@ export function registerCatalogKitsAndServicesRoutes(
             units: {where: {active: true}, select: {id: true, status: true}},
           },
           orderBy: {totalRentalsCount: 'desc'},
+          take: 2000,
         }),
       ]);
 

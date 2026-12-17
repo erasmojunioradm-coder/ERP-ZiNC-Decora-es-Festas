@@ -5,10 +5,14 @@ on:
     branches:
       - '**'
   pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   verify:
-    name: Typecheck, Testes e Varredura de Isolamento
+    name: Typecheck, Lint, Testes, Isolamento e Smoke Empacotado
     runs-on: ubuntu-latest
     steps:
       - name: Baixar código-fonte
@@ -16,23 +20,22 @@ jobs:
 
       - name: Configurar pnpm
         uses: pnpm/action-setup@v4
-        with:
-          version: 10
 
       - name: Configurar Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: 'pnpm'
 
       - name: Preparar pasta de logs
         run: mkdir -p ci-logs
 
-      - name: Instalar dependências
+      - name: Instalar dependências (lockfile congelado)
         id: install
         continue-on-error: true
         run: |
           set -o pipefail
-          pnpm install --no-frozen-lockfile 2>&1 | tee ci-logs/install.log
+          pnpm install --frozen-lockfile 2>&1 | tee ci-logs/install.log
 
       - name: Gerar Prisma Client
         id: prisma
@@ -48,7 +51,15 @@ jobs:
         continue-on-error: true
         run: |
           set -o pipefail
-          pnpm -r typecheck 2>&1 | tee ci-logs/typecheck.log
+          pnpm typecheck 2>&1 | tee ci-logs/typecheck.log
+
+      - name: Verificar Lint (ESLint + TSC)
+        id: lint
+        if: always()
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          pnpm lint 2>&1 | tee ci-logs/lint.log
 
       - name: Executar testes automatizados
         id: test
@@ -66,6 +77,19 @@ jobs:
           set -o pipefail
           pnpm check:isolation 2>&1 | tee ci-logs/isolation.log
 
+      - name: Compilar Web, Servidor e Recursos Desktop + Smoke Test
+        id: smoke
+        if: always()
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          {
+            pnpm --filter @zinc/web build
+            pnpm --filter @zinc/server build
+            pnpm --filter @zinc/desktop build
+            node apps/desktop/scripts/smoke-packaged-server.mjs
+          } 2>&1 | tee ci-logs/smoke.log
+
       - name: Gravar Resumo para copiar e colar na IA
         if: always()
         shell: bash
@@ -75,24 +99,26 @@ jobs:
             echo ""
             echo "| Etapa | Resultado |"
             echo "|---|---|"
-            echo "| Instalação | ${{ steps.install.outcome }} |"
+            echo "| Instalação (--frozen-lockfile) | ${{ steps.install.outcome }} |"
             echo "| Prisma Generate | ${{ steps.prisma.outcome }} |"
             echo "| Typecheck | ${{ steps.typecheck.outcome }} |"
+            echo "| Lint | ${{ steps.lint.outcome }} |"
             echo "| Testes (Vitest) | ${{ steps.test.outcome }} |"
             echo "| Isolamento | ${{ steps.isolation.outcome }} |"
+            echo "| Build + Smoke Empacotado | ${{ steps.smoke.outcome }} |"
             echo ""
             echo "### Resumo para copiar e colar na IA"
             echo '```text'
             echo "Corrija estes erros no ERP ZINC Decoracoes (GitHub Actions CI):"
             echo ""
-            echo "--- Primeiros 60 erros de typecheck ---"
-            (grep -E "error TS|ERR!|Error:" ci-logs/typecheck.log || echo "Nenhum erro de typecheck encontrado.") | head -n 60
+            echo "--- Primeiros 60 erros de typecheck/lint ---"
+            (grep -E "error TS|ERR!|Error:|error  " ci-logs/typecheck.log ci-logs/lint.log || echo "Nenhum erro de typecheck/lint encontrado.") | head -n 60
             echo ""
             echo "--- Falhas de testes ---"
             (grep -E "FAIL |AssertionError|Error:|× " ci-logs/test.log || echo "Nenhuma falha de teste encontrada.") | head -n 60
             echo ""
-            echo "--- Isolamento ---"
-            cat ci-logs/isolation.log || true
+            echo "--- Smoke empacotado ---"
+            (tail -n 30 ci-logs/smoke.log || true)
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -108,6 +134,8 @@ jobs:
           steps.install.outcome == 'failure' ||
           steps.prisma.outcome == 'failure' ||
           steps.typecheck.outcome == 'failure' ||
+          steps.lint.outcome == 'failure' ||
           steps.test.outcome == 'failure' ||
-          steps.isolation.outcome == 'failure'
+          steps.isolation.outcome == 'failure' ||
+          steps.smoke.outcome == 'failure'
         run: exit 1
